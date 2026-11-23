@@ -408,12 +408,6 @@
         letter-spacing: -1.7px;
         margin: 0 0 11px;
       }
-      .intro p {
-        color: var(--muted);
-        margin: 0;
-        line-height: 1.6;
-        font-size: 12px;
-      }
       .period {
         background: #1d2221;
         border: 1px solid #39413b;
@@ -724,53 +718,11 @@
         font-size: 9px;
         line-height: 1.5;
       }
-      .investment-banner {
-        position: relative;
-        overflow: hidden;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 25px;
-        border: 1px solid #4d425f;
-        background: #25212e;
-        border-radius: 22px;
-        padding: 25px 28px;
-        margin-bottom: 18px;
-      }
-      .investment-banner .eyebrow {
-        color: #c8b5f1;
-        margin-bottom: 8px;
-      }
-      .investment-banner h2 {
-        margin: 0 0 8px;
-        font-size: 25px;
-        font-weight: 550;
-        letter-spacing: -0.7px;
-      }
-      .investment-banner p {
-        margin: 0;
-        color: #b1a5bd;
-        font-size: 11px;
-        line-height: 1.7;
-      }
-      .investment-medallion {
-        flex-shrink: 0;
-        display: grid;
-        place-items: center;
-        width: 78px;
-        height: 78px;
-        border: 1px solid #b9a3e15c;
-        border-radius: 50%;
-        box-shadow: inset 0 0 0 7px #bfa9ee0b;
-        color: #d2bef8;
-        font-size: 30px;
-        transform: rotate(-10deg);
-      }
       .investment-badges {
         display: flex;
         flex-wrap: wrap;
         gap: 8px;
-        margin-top: 15px;
+        margin-bottom: 18px;
       }
       .investment-badges span {
         background: #b5a0d411;
@@ -1244,39 +1196,6 @@
       .tripcard:hover {
         border-color: #72835e;
         transform: translateY(-3px);
-      }
-      .triphero {
-        height: 105px;
-        border-radius: 12px;
-        margin-bottom: 22px;
-        position: relative;
-        overflow: hidden;
-        display: flex;
-        align-items: center;
-        padding: 20px;
-        color: #d9edbd;
-        background: linear-gradient(120deg, #2e3928, #202d28);
-      }
-      .triphero::after {
-        content: "";
-        width: 100px;
-        height: 100px;
-        border-radius: 26px;
-        border: 1px solid #bbd78a44;
-        transform: rotate(35deg);
-        position: absolute;
-        right: -7px;
-        top: 26px;
-        box-shadow:
-          0 0 0 16px #bbd78a08,
-          0 0 0 32px #bbd78a06;
-      }
-      .triphero span {
-        position: relative;
-        z-index: 1;
-        font-size: 21px;
-        letter-spacing: -0.8px;
-        font-weight: 550;
       }
       .tripcard h2 {
         font-size: 20px;
@@ -1885,9 +1804,6 @@
           font-size: 31px;
           letter-spacing: -1.2px;
         }
-        .intro p {
-          font-size: 10px;
-        }
         .eyebrow {
           font-size: 8px;
           letter-spacing: 1.6px;
@@ -1991,18 +1907,6 @@
         }
         .card {
           padding: 20px 16px;
-        }
-        .investment-banner {
-          padding: 23px 20px;
-          gap: 16px;
-        }
-        .investment-banner h2 {
-          font-size: 23px;
-        }
-        .investment-medallion {
-          width: 60px;
-          height: 60px;
-          font-size: 24px;
         }
         .tripgrid,
         .annual {
@@ -2486,9 +2390,7 @@
         <!-- Headings follow the selected view; monthSelect is populated by JavaScript. -->
         <div class="intro">
           <div>
-            <div class="eyebrow" id="eyebrow">YOUR MONEY, IN MOTION</div>
-            <h1 id="pageTitle">Find your flow.</h1>
-            <p id="pageSubtitle">Every move, in perspective.</p>
+            <h1 id="pageTitle">Overview</h1>
           </div>
           <select
             class="period"
@@ -3505,7 +3407,7 @@
           contributions.filter((t) => t.date).map((t) => t.date.slice(0, 7)),
         ).size;
         return (
-          '<section class="investment-banner"><div><div class="eyebrow">THE FUTURE FUND</div><h2>Small moves. Long view.</h2><p>Every contribution is a step toward what comes next.</p><div class="investment-badges"><span>' +
+          '<div class="investment-badges"><span>' +
           (loaded() ? months : "—") +
           (months === 1 && loaded()
             ? " month with contributions</span><span>"
@@ -3514,7 +3416,7 @@
           (contributions.length === 1 && loaded()
             ? " recorded contribution"
             : " recorded contributions") +
-          '</span></div></div><div class="investment-medallion" aria-hidden="true">↗</div></section>'
+          '</span></div>'
         );
       }
       let celebrationVersion = 0;
@@ -4295,13 +4197,11 @@
                   return (
                     '<article class="card tripcard" tabindex="0" role="button" data-trip="' +
                     esc(name) +
-                    '"><div class="triphero"><span>' +
-                    esc(name) +
-                    "</span></div><h2>" +
+                    '"><h2>' +
                     esc(name) +
                     "</h2><p>" +
                     entries.length +
-                    " expenses · all categories</p><strong>" +
+                    (entries.length === 1 ? " expense" : " expenses") + "</p><strong>" +
                     money(sum(entries)) +
                     '</strong><p class="textlink">View expenses →</p></article>'
                   );
@@ -4918,7 +4818,8 @@
             '</div>' + (context ? '' : '<div class="reviewactions"><button class="button outline" data-correct="' + i + '">Correct transaction</button>' +
               (duplicate && deletable && pendingReviewDuplicate(t) ? '<button class="button danger" data-delete="' + i + '">Delete duplicate</button>' : '') + '</div>') + '</article>';
         };
-        let output = '<div class="notice">' + esc(settings()?.reviewHelp || 'Connect to load the workbook review guidance.') +
+        const queueIsClear = loaded() && !flagged.length;
+        let output = queueIsClear ? '<p class="notice">No transactions need review.</p>' : '<div class="notice">' + esc(settings()?.reviewHelp || 'Connect to load the workbook review guidance.') +
           '</div><div class="card"><div class="cardhead"><div><h2>Entries to look over</h2><p>Resolve missing details or compare matching entries before deciding.</p></div><span class="pill warn">' +
           flagged.length + (flagged.length === 1 ? ' entry' : ' entries') + '</span></div>';
         if (sections.groups.length) output += '<div class="reviewactions" style="margin-bottom:20px"><button class="button light" id="okayAll">✓ Okay all duplicate groups</button>' +
@@ -4936,16 +4837,16 @@
         }
         if (sections.corrections.length) output += '<section aria-label="Transactions needing correction"><h3 class="review-section-title">Needs correction <span class="pill red">' + sections.corrections.length + '</span></h3><p class="review-section-help">Fix the details below to clear these issues. Accepting a duplicate warning does not resolve missing or invalid information.</p>' +
           sections.corrections.map(entry => rowMarkup(entry)).join('') + '</section>';
-        if (!flagged.length) output += empty(loaded() ? 'Nothing pending here' : 'Your review queue will appear here',
-          loaded() ? 'No entries currently need review. Acknowledged duplicates remain in the original journals.' : 'Connect the app to see dates, amounts, and unresolved checks.');
+        if (!loaded() && !flagged.length) output += empty('Your review queue will appear here',
+          'Connect the app to see dates, amounts, and unresolved checks.');
         // Month controls use zero-based data-month indexes locally; handlers convert them before calling the server.
         output +=
-          '</div><div class="card" style="margin-top:23px"><div class="cardhead"><div><h2>Monthly completeness</h2><p>Only you can confirm that every transaction has been entered.</p></div></div><div class="tablewrap"><table><thead><tr><th>Month</th><th>Record status</th></tr></thead><tbody>' +
+          (queueIsClear ? '' : '</div>') + '<div class="card" style="margin-top:23px"><div class="cardhead"><div><h2>Monthly completeness</h2><p>Only you can confirm that every transaction has been entered.</p></div></div><div class="tablewrap"><table><thead><tr><th>Month</th><th>Record status</th></tr></thead><tbody>' +
           MONTHS.map(
             (m, i) =>
               "<tr><td>" +
               m +
-              '</td><td><select class="period month-status" data-month="' +
+              '</td><td><select class="period month-status" aria-label="Record status for ' + m + '" data-month="' +
               i +
               '" ' +
               (!loaded() ? "disabled" : "") +
@@ -5115,52 +5016,16 @@
           );
         });
         const titles = {
-          profile: [
-            "YOUR WORKSPACE",
-            state.setupRequired ? "Welcome to Kashlo." : "Profile & settings.",
-            "Your profile, workbook, and regional preferences.",
-          ],
-          payments: [
-            "YOUR EVERYDAY ESSENTIALS",
-            "Make it yours.",
-            "Manage descriptions, categories, and the ways you pay.",
-          ],
-          overview: [
-            "YOUR MONEY, IN MOTION",
-            "Find your flow.",
-            "Every move, in perspective.",
-          ],
-          transactions: [
-            "EVERY ENTRY COUNTS",
-            "Every move matters.",
-            "Your expenses, income and contributions, neatly in one place.",
-          ],
-          investments: [
-            "BUILDING FOR TOMORROW",
-            "Build your next chapter.",
-            "Track the money you set aside, separately from what you spend.",
-          ],
-          dashboards: [
-            "THE BIGGER PICTURE",
-            "Your money, in perspective.",
-            "Expense groups, spending insights, and cash flow in one place.",
-          ],
-          trips: [
-            "THE BIGGER PICTURE",
-            "Your money, in perspective.",
-            "Expense groups, spending insights, and cash flow in one place.",
-          ],
-          review: [
-            "A MOMENT OF CLARITY",
-            "A little money maintenance.",
-            "Review the details. Keep what is right. Correct what is not.",
-          ],
+          profile: state.setupRequired ? "Welcome to Kashlo" : "Profile & settings",
+          payments: "Manage",
+          overview: "Overview",
+          transactions: "Transactions",
+          investments: "Investments",
+          dashboards: "Dashboards",
+          trips: "Dashboards",
+          review: "Review",
         };
-        // Trip and review pages span months, so hide their month selector.
-        const [eye, title, subtitle] = titles[state.view];
-        $("#eyebrow").textContent = eye;
-        $("#pageTitle").textContent = title;
-        $("#pageSubtitle").textContent = subtitle;
+        $("#pageTitle").textContent = titles[state.view];
         $("#breadcrumb").textContent =
           state.view === "payments"
             ? "Manage"
