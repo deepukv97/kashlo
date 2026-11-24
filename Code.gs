@@ -2705,6 +2705,13 @@ function manageChoice(input) {
         .map(row => normalized_(row[c.description - 1])));
       preserveRecordedCategories_(book, input.type, affectedDescriptions);
       if (input.type === "investment") initializeInvestmentCategories_(sheet, book);
+      // Keep both names valid while the journal and saved descriptions are
+      // updated. Flush the dropdown source before writing validated cells.
+      const renamingCategory = input.kind === "category" && input.action === "edit";
+      if (renamingCategory && newName !== name) {
+        replaceChoiceColumn_(sheet, c.categoryOptions, [...categories, newName]);
+        SpreadsheetApp.flush();
+      }
       if (plan.lookupReferences) {
         const { journal, target, rows } = plan.lookupReferences;
         for (const { start, count } of consecutiveRows_(rows)) {
@@ -2715,10 +2722,6 @@ function manageChoice(input) {
           } else range.clearContent();
         }
       }
-      if (input.kind === "category") {
-        replaceChoiceColumn_(sheet, c.categoryOptions, categories.flatMap(value => value === name
-          ? (input.action === "remove" ? [] : [newName]) : [value]).sort());
-      }
       const next = mappings.flatMap(row => {
         const description = row[c.description - 1].trim(), oldCategory = row[c.category - 1].trim();
         if (input.kind === "description" && normalized_(description) === normalized_(name))
@@ -2728,6 +2731,10 @@ function manageChoice(input) {
       }).sort((a, b) => a.category.localeCompare(b.category) || a.description.localeCompare(b.description));
       replaceChoiceColumn_(sheet, c.description, next.map(row => row.description));
       replaceChoiceColumn_(sheet, c.category, next.map(row => row.category));
+      if (input.kind === "category") {
+        replaceChoiceColumn_(sheet, c.categoryOptions, categories.flatMap(value => value === name
+          ? (input.action === "remove" ? [] : [newName]) : [value]).sort());
+      }
     }
     return { ok: true };
   }, () => managedChoicePlan_(input));

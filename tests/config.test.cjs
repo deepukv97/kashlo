@@ -5915,6 +5915,13 @@ test("Manage rejects stale choices, conflicts, unsafe names and another workspac
 test("category renaming updates computed native categories and rejects the old choice", () => {
   const f = fixture(), api = f.context, c = f.config.layout.journal;
   api.getData();
+  const lookup = f.sheets[f.resolve(f.config.lookupSheets.expense)];
+  const masterColumn = f.config.layout.lookup.categoryOptions;
+  let allowed = [];
+  f.context.SpreadsheetApp.flush = () => {
+    allowed = lookup.cells.slice(1).map(row => row[masterColumn - 1]);
+  };
+  f.context.SpreadsheetApp.flush();
   const sheet = f.expense, getRange = sheet.getRange.bind(sheet);
   sheet.getRange(2, c.category).setFormula('=VLOOKUP(B2,\'Item & Category\'!A:B,2,FALSE)');
   // Emulate Sheets' evaluated result, while getFormulas still exposes the real formula.
@@ -5922,6 +5929,14 @@ test("category renaming updates computed native categories and rejects the old c
     const range = getRange(...args), values = range.getValues;
     range.getValues = () => values().map(row => row.map(value =>
       typeof value === "string" && value.startsWith("=VLOOKUP") ? "Food" : value));
+    if (args[1] === c.category) {
+      const write = range.setRichTextValues;
+      range.setRichTextValues = values => {
+        for (const [value] of values)
+          if (!allowed.includes(value)) throw new Error("Choose a category from the list.");
+        return write(values);
+      };
+    }
     return range;
   };
   api.manageChoice({ kind: "category", type: "expense", action: "edit", name: "Food", newName: "Meals",
@@ -6438,6 +6453,11 @@ test("category rename preserves native computed category results and blocks inte
   assert.throws(()=>api.manageChoice(input),/Connection lost/);
   assert.throws(()=>api.manageChoice(input),/may already have started/);
   f.expense.getRange=original;
+  const lookup = f.sheets[f.resolve(f.config.lookupSheets.expense)];
+  const column = f.config.layout.lookup.categoryOptions;
+  const staged = lookup.cells.findIndex(row => row[column - 1] === "New category");
+  assert.ok(staged > 0, "An interrupted rename leaves both names available");
+  lookup.getRange(staged + 1, column).clearContent();
   api.manageChoice({...input,requestId:"reconciled_category_rename"});
   for(const row of [2,4])assert.equal(f.expense.cells[row-1][c.category-1],"New category");
   assert.equal(api.getData().mappings.expense[0].category,"New category");
