@@ -238,7 +238,7 @@ For developers and custom workbook layouts, see [DEVELOPMENT.md](DEVELOPMENT.md)
 
 ## Monthly automatic entries
 
-Open **Manage → Automatic entries** and choose a journal and description. Enter the amount, category, and first due date. Payment details, expense group, and notes are optional. Choose **Save monthly entry**.
+Open **Manage → Automatic entries**, click **Add monthly entry**, and choose a journal and description. Enter the amount, category, and first due date. Payment details, expense group, and notes are optional. Choose **Save monthly entry**.
 
 The first due date sets the day for each month. A schedule starting on the 31st uses the last day of shorter months. Choosing a past date also adds missed months from that date through today, within your workbook year. Kashlo checks schedules when opened or refreshed. It records transactions in your workbook and asks you to review them.
 
