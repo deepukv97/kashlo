@@ -466,3 +466,32 @@ test('double submission is ignored and workspace settings wait for pending entri
   expect(await page.evaluate(() => __calls.some(c => c.method === 'saveWorkspaceSettings'))).toBe(false);
   await page.evaluate(() => __pendingSave.success({ ok: true }));
 });
+
+test('saved amounts fill new entries, offer multiple choices and preserve manual and edited amounts', async ({ page }) => {
+  await page.evaluate(() => {
+    state.data.savedAmounts = [
+      { type: 'expense', description: 'Sample meal', amounts: [12, 25] },
+      { type: 'investment', description: 'Sample fund', amounts: [100] },
+    ];
+  });
+  await page.locator('#newButton').click();
+  await page.locator('#entryDescription').fill('Sample meal');
+  await expect(page.locator('#entryAmount')).toHaveValue('');
+  await page.locator('#entrySavedAmount').selectOption('25');
+  await expect(page.locator('#entryAmount')).toHaveValue('25');
+  await page.locator('#entryAmount').fill('30');
+  await page.locator('#entryDescription').fill('Sample fund');
+  await expect(page.locator('#entryType')).toHaveValue('investment');
+  await expect(page.locator('#entryAmount')).toHaveValue('30');
+  await page.locator('#entryAmount').fill('');
+  await page.locator('#entryDescription').fill('Sample fund');
+  await expect(page.locator('#entryAmount')).toHaveValue('100');
+  await page.locator('#entryDescription').fill('Something else');
+  await expect(page.locator('#entryAmount')).toHaveValue('');
+  await page.locator('#cancelEntry').click();
+  await navigate(page, 'payments');
+  await page.locator('[data-manage="amounts"]').click();
+  await expect(page.locator('#savedAmountForm')).toBeVisible();
+  await page.locator('#savedAmountDescription').selectOption('0');
+  await expect(page.locator('#savedAmountValues')).toHaveValue('12, 25');
+});

@@ -1121,6 +1121,7 @@ function dataSnapshot_() {
       investment: lookupCategories_(investmentMapping, "investment", lookupRows.get(investmentMapping)),
     },
     mappings,
+    savedAmounts: savedAmounts_(book),
     paymentOptions: paymentOptions_(book, paymentMethods, paymentRecords),
     trips: options_(
       mapping,
@@ -2729,6 +2730,13 @@ function manageChoice(input) {
         return [{ description, category: input.kind === "category" && normalized_(oldCategory) === normalized_(name)
           ? (input.action === "edit" ? newName : category) : oldCategory }];
       }).sort((a, b) => a.category.localeCompare(b.category) || a.description.localeCompare(b.description));
+      if (input.kind === "description") {
+        const presets = savedAmounts_(book);
+        if (presets.some(record => record.type === input.type && normalized_(record.description) === normalized_(name)))
+          writeSavedAmounts_(book, presets.flatMap(record =>
+            record.type === input.type && normalized_(record.description) === normalized_(name)
+              ? (input.action === "remove" ? [] : [{ ...record, description: newName }]) : [record]));
+      }
       replaceChoiceColumn_(sheet, c.description, next.map(row => row.description));
       replaceChoiceColumn_(sheet, c.category, next.map(row => row.category));
       if (input.kind === "category") {
@@ -2738,4 +2746,54 @@ function manageChoice(input) {
     }
     return { ok: true };
   }, () => managedChoicePlan_(input));
+}
+
+
+// One row per description, with an explicit journal and JSON numeric amounts.
+// Reading an older workbook never creates a sheet.
+function savedAmounts_(book) {
+  const sheet = book.getSheetByName(workspaceConfig_().savedAmountsSheet);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  return sheet.getRange(2, 1, sheet.getLastRow() - 1, 3).getValues().flatMap(row => {
+    try {
+      const amounts = JSON.parse(row[2]);
+      if (!Array.isArray(amounts)) return [];
+      return [{ type: String(row[0]), description: String(row[1]), amounts:
+        amounts.filter(value => typeof value === "number" && isFinite(value) && value > 0 &&
+          value <= workspaceConfig_().limits.maximumAmount) }];
+    } catch (error) { return []; }
+  });
+}
+function writeSavedAmounts_(book, records) {
+  let sheet = book.getSheetByName(workspaceConfig_().savedAmountsSheet);
+  if (!sheet) sheet = book.insertSheet(workspaceConfig_().savedAmountsSheet);
+  const height = Math.max(sheet.getLastRow(), records.length + 1);
+  if (height > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), height - sheet.getMaxRows());
+  const rows = [["Journal", "Description", "Amounts"], ...records.map(record =>
+    [record.type, record.description, JSON.stringify(record.amounts)])];
+  sheet.getRange(1, 1, height, 3).setRichTextValues(Array.from({ length: height }, (_, i) =>
+    (rows[i] || ["", "", ""]).map(value => SpreadsheetApp.newRichTextValue().setText(value).build())));
+}
+function saveDescriptionAmounts(input) {
+  return withWorkspaceWrite_(input, plan => {
+    writeSavedAmounts_(plan.book, plan.records);
+    return { ok: true };
+  }, () => {
+    const book = book_(), type = input.type, description = String(input.description || "").trim();
+    if (!Object.prototype.hasOwnProperty.call(workspaceConfig_().lookupSheets, type))
+      throw new Error("Choose a journal.");
+    const c = workspaceConfig_().layout.lookup;
+    if (!mappingRows_(requiredSheet_(book, workspaceConfig_().lookupSheets[type]))
+        .some(row => normalized_(row[c.description - 1]) === normalized_(description)))
+      throw new Error("Choose an existing description.");
+    if (!Array.isArray(input.amounts) || input.amounts.length > 20 ||
+        input.amounts.some(value => typeof value !== "number" || !isFinite(value) ||
+          value <= 0 || value > workspaceConfig_().limits.maximumAmount ||
+          Math.abs(value * 100 - Math.round(value * 100)) > 0.000001))
+      throw new Error("Enter up to 20 amounts greater than zero, with at most two decimal places.");
+    const records = savedAmounts_(book).filter(record =>
+      record.type !== type || normalized_(record.description) !== normalized_(description));
+    if (input.amounts.length) records.push({ type, description, amounts: [...new Set(input.amounts)] });
+    return { book, records };
+  });
 }

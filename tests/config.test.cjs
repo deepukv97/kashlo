@@ -46,6 +46,11 @@ class Sheet {
     this.validations = new Map();
     this.operations = [];
   }
+  getLastRow() {
+    let last = 0;
+    this.cells.forEach((row, index) => { if (row.some(value => value !== "")) last = index + 1; });
+    return last;
+  }
   getMaxRows() {
     return this.cells.length;
   }
@@ -7287,4 +7292,26 @@ test('bulk Okay leaves a correction-only queue and its saved notes unchanged',()
   assert.equal(api.bulkReview({action:'okay',entries,requestId:'review_corrections_only_okay'}).count,0);
   assert.equal(JSON.stringify(f.expense.cells),before);
   assert.ok(entry.issues.includes('Missing category'));
+});
+
+test("saved amounts validate, deduplicate, rename with descriptions and can be removed", () => {
+  const f = fixture(), api = f.context;
+  const snapshot = api.getData(), description = snapshot.mappings.expense[0].description;
+  const input = { type: "expense", description, amounts: [12, 25.5, 12],
+    workspaceRevision: snapshot.workspaceRevision, requestId: "saved_amounts_sample_001" };
+  api.saveDescriptionAmounts(input);
+  assert.deepEqual(Array.from(api.getData().savedAmounts[0].amounts), [12, 25.5]);
+  api.saveDescriptionAmounts(input);
+  assert.equal(api.getData().savedAmounts.length, 1);
+  for (const amounts of [[0], [-1], [NaN], [1.234], ["12"], Array(21).fill(1)])
+    assert.throws(() => api.saveDescriptionAmounts({ ...input, amounts, requestId: crypto.randomUUID() }), /amounts/);
+  assert.throws(() => api.saveDescriptionAmounts({ ...input, description: "Unknown fictional item",
+    requestId: crypto.randomUUID() }), /existing description/);
+  api.manageChoice({ type: "expense", kind: "description", action: "edit", name: description,
+    previousCategory: snapshot.mappings.expense[0].category, category: snapshot.mappings.expense[0].category,
+    newName: "Renamed sample item", requestId: crypto.randomUUID() });
+  assert.equal(api.getData().savedAmounts[0].description, "Renamed sample item");
+  api.saveDescriptionAmounts({ ...input, description: "Renamed sample item", amounts: [],
+    requestId: crypto.randomUUID() });
+  assert.equal(api.getData().savedAmounts.length, 0);
 });

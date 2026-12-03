@@ -19,6 +19,7 @@ const FINANCE = Object.freeze({
   },
   // Hidden compatibility mappings keep old journal descriptions correctly categorized.
   legacyItemAliasesSheet: "Item Aliases",
+  savedAmountsSheet: "Saved Amounts",
   paymentMethodsSheet: "Payment Methods",
   paymentTypesSheet: "Payment Types",
   paymentMethods: ["Bank transfer", "Card", "UPI", "Cash"],
