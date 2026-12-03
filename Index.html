@@ -2919,6 +2919,7 @@
               runner.getWorkspaceSettings();
             else if (name === "saveWorkspaceSettings")
               runner.saveWorkspaceSettings(args);
+            else if (name === "saveAutomaticEntry") runner.saveAutomaticEntry(args);
             else if (name === "saveDescriptionAmounts") runner.saveDescriptionAmounts(args);
             else if (name === "addLookupOption") runner.addLookupOption(args);
             else if (name === "manageChoice") runner.manageChoice(args);
@@ -3996,6 +3997,7 @@
         const tabs = [
           ["groups", "Expense groups"],
 
+
           ["spending", "Spending insights"],
           ["cashflow", "Cash flow"],
         ];
@@ -4374,6 +4376,7 @@
             ["categories", "Categories"],
             ["payments", "Payment methods"],
             ["groups", "Expense groups"],
+            ["automatic", "Automatic entries"],
           ]
             .map(
               ([key, label]) =>
@@ -4391,11 +4394,117 @@
           "</div>";
         return (
           tabs +
-          (state.manageSection === "payments" ? payments() :
+          (state.manageSection === "automatic" ? automaticManager() :
+            state.manageSection === "payments" ? payments() :
             state.manageSection === "groups" ? groupManager() : lookupManager())
         );
       }
 
+
+      function automaticManager() {
+        const entries = state.data?.automaticEntries || [];
+        return (state.data?.automaticErrors || []).map(error => '<p class="notice warning">' + esc(error) + '</p>').join("") +
+          '<div class="notice">Monthly entries are recorded when you open or refresh Kashlo. Choose a first due date; missed months are added too. Days beyond the end of a month use its last day. Each added transaction appears in Review.</div>' +
+          '<div class="card"><form id="automaticForm" aria-label="Monthly automatic entry"><input id="automaticId" type="hidden"><div class="formgrid">' +
+          '<div class="field"><label for="automaticType">Journal</label><select id="automaticType">' + selectOptions(["expense","income","investment"], "expense") + '</select></div>' +
+          '<div class="field"><label for="automaticDescription">Description</label><select id="automaticDescription" required></select></div>' +
+          '<div class="field"><label for="automaticAmount">Amount</label><input id="automaticAmount" type="number" inputmode="decimal" min="0.01" step="0.01" max="' + settings().limits.maximumAmount + '" required></div>' +
+          '<div class="field"><label for="automaticCategory">Category</label><select id="automaticCategory" required></select></div>' +
+          '<div class="field"><label for="automaticFirstDate">First due date</label><input id="automaticFirstDate" type="date" min="' + settings().year + '-01-01" max="' + settings().year + '-12-31" required><small>Repeats on this day each month.</small></div>' +
+          '<div class="field" id="automaticGroupField"><label for="automaticGroup">Expense group (optional)</label><select id="automaticGroup"><option value="">No group</option>' + selectOptions(state.data.trips || [], "") + '</select></div>' +
+          '<div class="field" id="automaticMethodField"><label for="automaticMethod">Payment method (optional)</label><select id="automaticMethod"><option value="">Not recorded</option>' + selectOptions(paymentMethods(), "") + '</select></div>' +
+          '<div class="field" id="automaticDetailField"><label for="automaticDetail">Account / app (optional)</label><select id="automaticDetail"></select></div>' +
+          '<div class="field full"><label for="automaticNotes">Notes (optional)</label><textarea id="automaticNotes" maxlength="' + settings().limits.noteLength + '"></textarea></div></div>' +
+          '<p class="formerror" id="automaticError" role="alert"></p><div class="modal-footer"><button type="button" class="button outline" id="automaticCancel" hidden>Cancel edit</button><button class="button" id="automaticSave">Save monthly entry</button></div></form></div>' +
+          '<div class="card" style="margin-top:20px"><h2>Monthly entries</h2>' + entries.map((entry, index) =>
+            '<article class="reviewitem"><div><h3>' + esc(entry.description) + ' · ' + esc(money(entry.amount)) + '</h3><p>' +
+            esc(entry.type + " · " + entry.category + " · from " + dateLabel(entry.firstDate)) + '</p><p>' + (entry.active ? 'Active' : 'Paused') +
+            '</p></div><div class="reviewactions"><button type="button" class="button outline" data-auto-edit="' + index + '">Edit</button><button type="button" class="button outline" data-auto-action="' +
+            (entry.active ? "pause" : "resume") + '" data-auto-index="' + index + '">' + (entry.active ? "Pause" : "Resume") +
+            '</button><button type="button" class="button outline" data-auto-action="remove" data-auto-index="' + index + '">Remove schedule</button></div></article>').join('') + '</div>';
+      }
+      function bindAutomaticManager() {
+        const entries = state.data.automaticEntries || [];
+        const fillDetails = () => {
+          const method = $("#automaticMethod").value;
+          $("#automaticDetail").innerHTML = '<option value="">Not recorded</option>' +
+            selectOptions(state.data.paymentOptions?.[method] || [], "");
+        };
+        function fillDescription() {
+          const type = $("#automaticType").value, name = $("#automaticDescription").value;
+          const record = state.data.mappings[type]?.find(item => item.description === name);
+          if (record) $("#automaticCategory").value = record.category;
+          const defaults = descriptionDefaults(type, name);
+          $("#automaticAmount").value = defaults.amounts.length === 1 ? String(defaults.amounts[0]) : "";
+          $("#automaticMethod").value = defaults.paymentMethod;
+          fillDetails();
+          $("#automaticDetail").value = defaults.paymentDetail;
+        }
+        function fillJournal() {
+          const type = $("#automaticType").value;
+          $("#automaticDescription").innerHTML = '<option value="">Choose a description</option>' +
+            selectOptions((state.data.mappings[type] || []).map(item => item.description).sort(), "");
+          $("#automaticCategory").innerHTML = '<option value="">Choose a category</option>' + selectOptions(state.data.categories[type] || [], "");
+          $("#automaticGroupField").hidden = type !== "expense";
+          $("#automaticMethodField").hidden = $("#automaticDetailField").hidden = type === "income";
+          fillDescription();
+        }
+        $("#automaticType").onchange = fillJournal;
+        $("#automaticDescription").onchange = fillDescription;
+        $("#automaticMethod").onchange = fillDetails;
+        fillJournal();
+        $("#automaticCancel").onclick = () => render();
+        document.querySelectorAll("[data-auto-edit]").forEach(button => {
+          button.onclick = () => {
+            if (state.saveBusy) return;
+            const entry = entries[Number(button.dataset.autoEdit)];
+            $("#automaticId").value = entry.id;
+            $("#automaticType").value = entry.type;
+            fillJournal();
+            $("#automaticDescription").value = entry.description;
+            $("#automaticAmount").value = entry.amount;
+            $("#automaticCategory").value = entry.category;
+            $("#automaticFirstDate").value = entry.firstDate;
+            $("#automaticGroup").value = entry.trip || "";
+            $("#automaticNotes").value = entry.notes || "";
+            $("#automaticMethod").value = paymentMethods().includes(entry.paymentMethod) ? entry.paymentMethod : "";
+            fillDetails();
+            $("#automaticDetail").value = entry.paymentDetail || "";
+            $("#automaticCancel").hidden = false;
+            $("#automaticSave").textContent = "Save schedule changes";
+            $("#automaticDescription").focus();
+          };
+        });
+        const automaticRequests = new Map();
+        async function save(payload, button) {
+          if (state.saveBusy) return;
+          setSaveBusy(true); button.disabled = true;
+          try {
+            if (!automaticRequests.has(button)) automaticRequests.set(button, { ...payload, requestId: id() });
+            await rpc("saveAutomaticEntry", automaticRequests.get(button));
+            await refresh();
+            toast("Automatic entries updated. Check Review for added transactions.");
+          } catch (error) {
+            try {
+              const status = await rpc("getSubmissionStatus", { requestId: automaticRequests.get(button).requestId });
+              if (status.status === "notStarted") automaticRequests.delete(button);
+              if (status.status === "saved") { await refresh(); toast("Automatic entries updated."); return; }
+            } catch (statusError) { /* Keep the identical request when the outcome is unknown. */ }
+            $("#automaticError").textContent = error.message + " Refresh and check before retrying.";
+          } finally { setSaveBusy(false); button.disabled = false; }
+        }
+        document.querySelectorAll("[data-auto-action]").forEach(button => {
+          button.onclick = () => save({ id: entries[Number(button.dataset.autoIndex)].id, action: button.dataset.autoAction }, button);
+        });
+        $("#automaticForm").onsubmit = event => {
+          event.preventDefault();
+          save({ action: "save", id: $("#automaticId").value || undefined, type: $("#automaticType").value,
+            description: $("#automaticDescription").value, amount: $("#automaticAmount").value,
+            category: $("#automaticCategory").value, firstDate: $("#automaticFirstDate").value,
+            trip: $("#automaticGroup").value, paymentMethod: $("#automaticMethod").value,
+            paymentDetail: $("#automaticDetail").value, notes: $("#automaticNotes").value }, $("#automaticSave"));
+        };
+      }
       function descriptionDefaults(type, description) {
         const preset = (state.data?.savedAmounts || []).find(record => record.type === type &&
           record.description.trim().toLowerCase() === String(description).trim().toLowerCase());
@@ -4844,6 +4953,7 @@
         (entry.issues || []).some(issue => /duplicate/i.test(issue));
       function reviewIssueHelp(issue) {
         const text = String(issue).toLowerCase();
+        if (text.includes('automatic')) return 'This transaction was added from a monthly schedule. Check its details, then choose Okay, edit it, or delete it.';
         if (text.includes('description')) return 'Enter a description for this transaction.';
         if (text.includes('category')) return 'Choose the correct category for this transaction.';
         if (text.includes('date')) return 'Check and correct the transaction date.';
@@ -4868,8 +4978,9 @@
         });
         // A row with another issue may also be shown inside a pending duplicate group.
         const grouped = new Set([...groups.values()].flat().map(entry => entry.type + ':' + entry.row));
-        return { groups: [...groups.values()].map(entries => entries.slice().sort((a,b) => a.row - b.row)),
-          corrections: corrections.filter(entry => !grouped.has(entry.type + ':' + entry.row)) };
+        const automatic = corrections.filter(entry => !grouped.has(entry.type + ":" + entry.row) && entry.issues.includes("Automatic entry awaiting review"));
+        return { automatic, groups: [...groups.values()].map(entries => entries.slice().sort((a,b) => a.row - b.row)),
+          corrections: corrections.filter(entry => !grouped.has(entry.type + ':' + entry.row) && !automatic.includes(entry)) };
       }
       // Render records with nonempty server-supplied issues and the twelve month-completeness controls.
       // Duplicate/check rules are evaluated by the source sheet and getData, not recalculated here.
@@ -4890,13 +5001,15 @@
             (issues.length ? '<ul class="review-guidance">' + [...new Set(issues.map(reviewIssueHelp))].map(help => '<li>' + esc(help) + '</li>').join('') + '</ul>' : '') +
             (t.reviewNote ? '<p>Review note: ' + esc(t.reviewNote) + '</p>' : '') +
             (context ? '<p>Shown for comparison with the entries needing review.</p>' : '') +
-            '</div>' + (context ? '' : '<div class="reviewactions"><button class="button outline" data-correct="' + i + '">Correct transaction</button>' +
+            '</div>' + (context ? '' : '<div class="reviewactions">' +
+              ((t.issues || []).includes("Automatic entry awaiting review") ? '<button class="button light" data-auto-okay="' + i + '">✓ Okay</button><button class="button outline" data-delete="' + i + '">Delete transaction</button>' : '') + '<button class="button outline" data-correct="' + i + '">Correct transaction</button>' +
               (duplicate && deletable && pendingReviewDuplicate(t) ? '<button class="button danger" data-delete="' + i + '">Delete duplicate</button>' : '') + '</div>') + '</article>';
         };
         const queueIsClear = loaded() && !flagged.length;
         let output = queueIsClear ? '<p class="notice">No transactions need review.</p>' : '<div class="notice">' + esc(settings()?.reviewHelp || 'Connect to load the workbook review guidance.') +
           '</div><div class="card"><div class="cardhead"><div><h2>Entries to look over</h2><p>Resolve missing details or compare matching entries before deciding.</p></div><span class="pill warn">' +
           flagged.length + (flagged.length === 1 ? ' entry' : ' entries') + '</span></div>';
+        output = (state.data?.automaticErrors || []).map(error => '<p class="notice warning">' + esc(error) + '</p>').join("") + output;
         if (sections.groups.length) output += '<div class="reviewactions" style="margin-bottom:20px"><button class="button light" id="okayAll">✓ Okay all duplicate groups</button>' +
           (sections.groups.some(group => group.length > 1) ? '<button class="button danger" id="deleteAllDuplicates">Delete all duplicates</button>' : '') + '</div>';
         if (sections.groups.length) {
@@ -4910,6 +5023,8 @@
               group.map(entry => rowMarkup(entry, true, group.length > 1)).join('') + '</section>';
           });
         }
+        if (sections.automatic.length) output += '<section aria-label="Automatic entries to review"><h3 class="review-section-title">Automatic entries</h3><p>These transactions have been added from your monthly schedules. Check each entry, then accept, edit, or delete it.</p>' +
+          sections.automatic.map(entry => rowMarkup(entry)).join('') + '</section>';
         if (sections.corrections.length) output += '<section aria-label="Transactions needing correction"><h3 class="review-section-title">Needs correction <span class="pill red">' + sections.corrections.length + '</span></h3><p class="review-section-help">Fix the details below to clear these issues. Accepting a duplicate warning does not resolve missing or invalid information.</p>' +
           sections.corrections.map(entry => rowMarkup(entry)).join('') + '</section>';
         if (!loaded() && !flagged.length) output += empty('Your review queue will appear here',
@@ -5130,6 +5245,7 @@
         prepareFormAccessibility($("#content"));
         announceView();
         bindTransactionSelection();
+        if (state.view === "payments" && state.manageSection === "automatic") bindAutomaticManager();
         if (state.view === "profile") bindProfile();
         document.querySelectorAll("[data-dashboard]").forEach((button) => {
           button.onclick = () => {
@@ -5468,6 +5584,20 @@
         $("#deleteAllDuplicates")?.addEventListener("click", () =>
           openBulkReview("delete", flagged),
         );
+        document.querySelectorAll("[data-auto-okay]").forEach(button => {
+          button.onclick = async () => {
+            if (state.saveBusy) return;
+            const entry = flagged[Number(button.dataset.autoOkay)];
+            setSaveBusy(true); button.disabled = true;
+            try {
+              await rpc("setReview", { type: entry.type, row: entry.row, fingerprint: entry.fingerprint,
+                decision: "Okay", acceptAutomatic: true, note: entry.reviewNote || "", requestId: id() });
+              await refresh();
+              toast("Automatic entry accepted.");
+            } catch (error) { toast(error.message, true); }
+            finally { setSaveBusy(false); button.disabled = false; }
+          };
+        });
         document.querySelectorAll("[data-okay]").forEach(
           (b) =>
             (b.onclick = async () => {

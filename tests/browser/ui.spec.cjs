@@ -526,3 +526,29 @@ test('description defaults fill payments but preserve manually chosen payments',
   await page.locator('#entryDescription').fill('Sample meal');
   await expect(page.locator('#entryPaymentMethod')).toHaveValue('Cash');
 });
+
+test('monthly schedules have an editable form and automatic Review entries offer appropriate actions', async ({ page }) => {
+  await navigate(page, 'payments');
+  await page.locator('[data-manage="automatic"]').click();
+  await page.locator('#automaticDescription').selectOption('Sample meal');
+  await page.locator('#automaticAmount').fill('19');
+  await page.locator('#automaticFirstDate').fill(date(23));
+  await page.locator('#automaticNotes').fill('Sample recurring notes');
+  await page.locator('#automaticMethod').selectOption('Card');
+  await page.locator('#automaticDetail').selectOption('Sample card');
+  await page.locator('#automaticSave').click();
+  const call = await page.evaluate(() => __calls.find(call => call.method === 'saveAutomaticEntry'));
+  expect(call.args).toMatchObject({ action: 'save', type: 'expense', description: 'Sample meal',
+    amount: '19', firstDate: date(23), paymentMethod: 'Card', paymentDetail: 'Sample card', notes: 'Sample recurring notes' });
+  await page.evaluate(() => {
+    state.data.transactions[0].issues = ['Automatic entry awaiting review'];
+    state.data.transactions[0].reviewNote = 'Automatic entry: Sample monthly entry';
+  });
+  await navigate(page, 'review');
+  await expect(page.getByRole('region', { name: 'Automatic entries to review' })).toBeVisible();
+  await expect(page.locator('[data-auto-okay]')).toBeVisible();
+  await expect(page.locator('#deleteAllDuplicates')).toHaveCount(0);
+  await page.locator('[data-auto-okay]').click();
+  const review = await page.evaluate(() => __calls.find(call => call.method === 'setReview'));
+  expect(review.args).toMatchObject({ decision: 'Okay', acceptAutomatic: true });
+});

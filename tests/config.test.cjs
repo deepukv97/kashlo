@@ -444,6 +444,7 @@ function fixture(overrides = {}) {
       get(target, key) {
         const value = target[key];
         const writes = [
+          "saveAutomaticEntry",
           "addTransaction",
           "updateTransaction",
           "deleteTransaction",
@@ -7340,4 +7341,79 @@ test("description creation and editing store validated optional defaults atomica
   assert.throws(() => api.addLookupOption({ ...input, name: "Invalid sample",
     defaults: { amounts: [1], paymentMethod: "Unknown", paymentDetail: "" }, requestId: crypto.randomUUID() }), /payment method/);
   assert.equal(api.getData().mappings.expense.some(record => record.description === "Invalid sample"), false);
+});
+
+test("monthly automatic entries catch up once, require review, and survive receipt cleanup and deletion", () => {
+  const f = fixture(), api = f.context;
+  api.getData();
+  api.automaticToday_ = () => "2026-03-31";
+  const input = { action: "save", type: "expense", description: "Sample subscription",
+    amount: 19, category: "Food", firstDate: "2026-01-31", notes: "Sample monthly note",
+    paymentMethod: "Cash", requestId: crypto.randomUUID() };
+  api.addLookupOption({ kind: "description", type: "expense", name: input.description, category: input.category, requestId: crypto.randomUUID() });
+  api.saveAutomaticEntry(input);
+  let snapshot = api.getData();
+  let generated = snapshot.transactions.filter(entry => entry.description === input.description);
+  assert.deepEqual(Array.from(generated, entry => entry.date), ["2026-01-31", "2026-02-28", "2026-03-31"]);
+  assert.ok(generated.every(entry => entry.issues.includes("Automatic entry awaiting review")));
+  api.getData();
+  assert.equal(api.getData().transactions.filter(entry => entry.description === input.description).length, 3);
+  const entry = generated[0];
+  api.setReview({ type: entry.type, row: entry.row, fingerprint: entry.fingerprint,
+    decision: "Okay", acceptAutomatic: true, note: entry.reviewNote, requestId: crypto.randomUUID() });
+  assert.equal(api.getData().transactions.find(item => item.description === input.description && item.date === entry.date).issues.length, 0);
+  api.deleteTransaction({ type: entry.type, row: entry.row, fingerprint: entry.fingerprint, confirmed: true,
+    requestId: crypto.randomUUID() });
+  for (const key of Object.keys(f.properties)) if (key.startsWith("request:")) delete f.properties[key];
+  assert.equal(api.getData().transactions.filter(entry => entry.description === input.description).length, 2);
+  api.saveAutomaticEntry({ action: "pause", id: input.requestId, requestId: crypto.randomUUID() });
+  api.automaticToday_ = () => "2026-04-30";
+  assert.equal(api.getData().transactions.filter(entry => entry.description === input.description).length, 2);
+  api.saveAutomaticEntry({ action: "resume", id: input.requestId, requestId: crypto.randomUUID() });
+  assert.equal(api.getData().transactions.filter(entry => entry.description === input.description).length, 3);
+});
+
+test("automatic dates handle leap years and future dates", () => {
+  const api = fixture().context;
+  assert.deepEqual(Array.from(api.automaticDueDates_("2028-01-31", "2028-02-29", 2028)), ["2028-01-31", "2028-02-29"]);
+  assert.equal(api.automaticDueDates_("2026-12-23", "2026-12-03", 2026).length, 0);
+});
+
+test("automatic partial writes remain blocked and expose an uncertain result on refresh", () => {
+  const f = fixture(), api = f.context;
+  api.getData();
+  api.automaticToday_ = () => "2026-01-23";
+  api.addLookupOption({ kind: "description", type: "income", name: "Sample recurring income", category: api.getData().categories.income[0], requestId: crypto.randomUUID() });
+  api.saveAutomaticEntry({ action: "save", type: "income", description: "Sample recurring income",
+    amount: 100, category: api.getData().categories.income[0], firstDate: "2026-01-23", requestId: crypto.randomUUID() });
+  const append = api.appendTransaction_;
+  let appends = 0;
+  api.appendTransaction_ = (...args) => {
+    appends++;
+    const result = append(...args);
+    throw new Error("Sample interrupted response");
+  };
+  assert.equal(api.getData().automaticErrors.length, 1);
+  api.appendTransaction_ = append;
+  const snapshot = api.getData();
+  assert.match(snapshot.automaticErrors[0], /uncertain/);
+  assert.equal(appends, 1);
+  assert.equal(snapshot.transactions.filter(entry => entry.description === "Sample recurring income").length, 1);
+});
+
+test("automatic schedules validate before storage and record income and investments", () => {
+  const f = fixture(), api = f.context;
+  api.getData();
+  api.automaticToday_ = () => "2026-01-23";
+  for (const type of ["income", "investment"]) {
+    const category = api.getData().categories[type][0];
+    const input = { action: "save", type, category, description: "Sample recurring " + type,
+      amount: 100, firstDate: "2026-01-23", requestId: crypto.randomUUID() };
+    assert.throws(() => api.saveAutomaticEntry({ ...input, amount: 0 }), /positive/);
+    api.addLookupOption({ kind: "description", type, name: input.description, category, requestId: crypto.randomUUID() });
+    api.saveAutomaticEntry(input);
+    const entry = api.getData().transactions.find(entry => entry.description === input.description);
+    assert.equal(entry.amount, 100);
+    assert.ok(entry.issues.includes("Automatic entry awaiting review"));
+  }
 });

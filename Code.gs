@@ -982,7 +982,8 @@ function getData() {
   lock.waitLock(FINANCE.limits.writeLockTimeoutMs);
   try {
     workspaceConfigCache_ = null;
-    return dataSnapshot_();
+    const automaticErrors = workspaceConfig_().spreadsheetId ? processAutomaticEntries_(book_()) : [];
+    return { ...dataSnapshot_(), automaticErrors };
   } finally {
     lock.releaseLock();
   }
@@ -1021,6 +1022,8 @@ function dataSnapshot_() {
         issues = [];
       if (r[columns.duplicateIssue - 1] && decision !== "Okay")
         issues.push(String(r[columns.duplicateIssue - 1]));
+      if (String(r[columns.reviewNote - 1] || "").startsWith("Automatic entry:") && decision !== "Okay")
+        issues.push("Automatic entry awaiting review");
       const missing = missingLabelIssues_(r);
       missing.forEach(issue => { if (!issues.includes(issue)) issues.push(issue); });
       columns.otherIssues.forEach((column) => {
@@ -1122,6 +1125,7 @@ function dataSnapshot_() {
     },
     mappings,
     savedAmounts: savedAmounts_(book),
+    automaticEntries: automaticEntries_(book).filter(entry => !entry.deleted),
     paymentOptions: paymentOptions_(book, paymentMethods, paymentRecords),
     trips: options_(
       mapping,
@@ -1495,7 +1499,7 @@ function setReview(input) {
         "This entry changed in the sheet. Refresh before reviewing it.",
       );
     const group =
-      decision === "Okay"
+      decision === "Okay" && input.acceptAutomatic !== true
         ? duplicateGroup_(values, input.type, zone, dates)
         : "";
     let members = [{ row, values }];
@@ -2838,4 +2842,123 @@ function storeDescriptionDefaults_(book, type, description, defaults) {
     records.push({ type, description, ...defaults });
   if (records.length || book.getSheetByName(workspaceConfig_().savedAmountsSheet))
     writeSavedAmounts_(book, records);
+}
+
+
+// Monthly schedules and permanent occurrence receipts belong to this workbook.
+// Receipts survive transaction deletion and ordinary retry-receipt cleanup.
+function automaticEntries_(book) {
+  const sheet = book.getSheetByName(workspaceConfig_().automaticEntriesSheet);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  return sheet.getRange(2, 1, sheet.getLastRow() - 1, 12).getValues().flatMap((row, index) => {
+    if (!row[0]) return [];
+    return [{ id: String(row[0]), type: String(row[1]), description: String(row[2]), amount: Number(row[3]),
+      category: String(row[4]), firstDate: String(row[5]), paymentMethod: String(row[6] || ""),
+      paymentDetail: String(row[7] || ""), trip: String(row[8] || ""), notes: String(row[9] || ""),
+      active: row[10] === "Yes", deleted: row[11] === "Yes", storageRow: index + 2 }];
+  });
+}
+function automaticStorage_(book, name, headers) {
+  let sheet = book.getSheetByName(name);
+  if (!sheet) {
+    sheet = book.insertSheet(name);
+    headers.forEach((header, index) => literal_(sheet.getRange(1, index + 1), header));
+  }
+  return sheet;
+}
+function saveAutomaticEntry(input) {
+  return withWorkspaceWrite_(input, plan => {
+    const sheet = automaticStorage_(plan.book, workspaceConfig_().automaticEntriesSheet, ["Schedule ID", "Journal", "Description", "Amount", "Category", "First due date", "Payment method", "Account / app", "Expense group", "Notes", "Active", "Removed"]);
+    const row = plan.existing?.storageRow || sheet.getLastRow() + 1;
+    if (row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), row - sheet.getMaxRows());
+    // A partial schedule edit must never leave a mixed configuration active.
+    literal_(sheet.getRange(row, 11), "No");
+    SpreadsheetApp.flush();
+    const record = plan.record;
+    const values = [record.id, record.type, record.description, record.amount, record.category, record.firstDate,
+      record.paymentMethod || "", record.paymentDetail || "", record.trip || "", record.notes || "",
+      record.active ? "Yes" : "No", record.deleted ? "Yes" : "No"];
+    values.forEach((value, index) => {
+      if (index === 3) sheet.getRange(row, index + 1).setValue(value);
+      else literal_(sheet.getRange(row, index + 1), value);
+    });
+    return { ok: true };
+  }, () => {
+    const book = book_(), existing = input.id && automaticEntries_(book).find(record => record.id === input.id && !record.deleted);
+    if (input.id && !existing) throw new Error("This schedule changed. Refresh before saving.");
+    if (["pause", "resume", "remove"].includes(input.action)) {
+      if (!existing) throw new Error("Choose a schedule.");
+      return { book, existing, record: { ...existing, active: input.action === "resume", deleted: input.action === "remove" } };
+    }
+    if (input.action !== "save") throw new Error("Choose a schedule action.");
+    if (!Object.prototype.hasOwnProperty.call(workspaceConfig_().sheets, input.type))
+      throw new Error("Choose a journal.");
+    const values = transactionValues_(book, { ...input, date: input.firstDate });
+    if (!values.match) throw new Error("Choose an existing description.");
+    const record = { id: existing?.id || input.requestId, active: existing ? existing.active : true,
+      type: input.type, description: values.description, amount: values.amount,
+      category: values.category, trip: values.trip || "", notes: values.notes,
+      paymentMethod: values.paymentMethod, paymentDetail: values.paymentDetail,
+      firstDate: input.firstDate };
+    return { book, existing, record };
+  });
+}
+function automaticDueDates_(firstDate, today, year) {
+  const day = Number(firstDate.slice(8, 10)), dates = [];
+  for (let month = Number(firstDate.slice(5, 7)); month <= 12; month++) {
+    const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const date = year + "-" + String(month).padStart(2, "0") + "-" + String(Math.min(day, last)).padStart(2, "0");
+    if (date >= firstDate && date <= today) dates.push(date);
+  }
+  return dates;
+}
+function automaticToday_(book) {
+  return Utilities.formatDate(new Date(), book.getSpreadsheetTimeZone(), "yyyy-MM-dd");
+}
+function processAutomaticEntries_(book) {
+  const schedules = automaticEntries_(book).filter(record => record.active && !record.deleted);
+  if (!schedules.length) return [];
+  const today = automaticToday_(book);
+  const sheet = automaticStorage_(book, workspaceConfig_().automaticRunsSheet, ["Occurrence", "Status", "Scheduled date"]);
+  const runs = new Map(sheet.getLastRow() < 2 ? [] :
+    sheet.getRange(2, 1, sheet.getLastRow() - 1, 3).getValues().map(row => [String(row[0]), String(row[1])]));
+  const errors = [];
+  let remaining = 24;
+  for (const schedule of schedules) {
+    for (const date of automaticDueDates_(schedule.firstDate, today, workspaceConfig_().year)) {
+      const key = schedule.id + ":" + date.slice(0, 7);
+      if (runs.has(key)) {
+        if (runs.get(key) !== "Added") errors.push(schedule.description + " · " + date + ": result uncertain. Check the journal before adding manually.");
+        continue;
+      }
+      if (remaining-- <= 0) {
+        errors.push("More automatic entries are due. Refresh again to continue.");
+        return errors;
+      }
+      let row;
+      try {
+        const values = transactionValues_(book, { ...schedule, date });
+        if (!values.match) throw new Error("This description was removed. Edit or pause the schedule.");
+        row = sheet.getLastRow() + 1;
+        if (row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), row - sheet.getMaxRows());
+        literal_(sheet.getRange(row, 1), key);
+        literal_(sheet.getRange(row, 2), "Started");
+        literal_(sheet.getRange(row, 3), date);
+        SpreadsheetApp.flush();
+        runs.set(key, "Started");
+        const journal = sheet_(book, schedule.type);
+        const result = appendTransaction_(book, journal, values, schedule.type);
+        literal_(journal.getRange(result.row, workspaceConfig_().layout.journal.reviewNote),
+          "Automatic entry: " + schedule.description + " · " + date + ". Please review.");
+        SpreadsheetApp.flush();
+        literal_(sheet.getRange(row, 2), "Added");
+        SpreadsheetApp.flush();
+        runs.set(key, "Added");
+      } catch (error) {
+        errors.push(schedule.description + " · " + date + ": " + error.message +
+          (row ? " Check the journal before adding manually; this occurrence will not retry." : " Edit or pause this schedule in Manage."));
+      }
+    }
+  }
+  return errors;
 }
