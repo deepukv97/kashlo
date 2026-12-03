@@ -530,7 +530,21 @@ test('description defaults fill payments but preserve manually chosen payments',
 test('monthly schedules have an editable form and automatic Review entries offer appropriate actions', async ({ page }) => {
   await navigate(page, 'payments');
   await page.locator('[data-manage="automatic"]').click();
-  await page.locator('#automaticDescription').selectOption('Sample meal');
+  await page.locator('#automaticNotes').fill('Draft remains');
+  await page.locator('#automaticDescriptionTrigger').click();
+  await page.locator('#choiceSearch').fill('unmatched sample');
+  await expect(page.locator('#choiceEmpty')).toBeVisible();
+  await page.locator('#choiceSearch').fill('meal');
+  await page.getByRole('radio', { name: 'Sample meal', exact: true }).check();
+  await page.locator('#choiceApply').click();
+  await expect(page.locator('#automaticDescriptionTrigger')).toContainText('Sample meal');
+  await expect(page.locator('#automaticDescriptionTrigger')).toBeFocused();
+  await expect(page.locator('#automaticNotes')).toHaveValue('Draft remains');
+  await page.locator('#automaticCategoryTrigger').click();
+  await page.locator('#choiceSearch').fill('Home');
+  await page.getByRole('radio', { name: 'Home', exact: true }).check();
+  await page.locator('#choiceCancel').click();
+  await expect(page.locator('#automaticCategoryTrigger')).toContainText('Food');
   await page.locator('#automaticAmount').fill('19');
   await page.locator('#automaticFirstDate').fill(date(23));
   await page.locator('#automaticNotes').fill('Sample recurring notes');

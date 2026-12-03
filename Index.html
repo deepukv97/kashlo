@@ -2533,7 +2533,7 @@
       // invokers before opening, letting the native dialog restore them on close.
       document.addEventListener("click", event => {
         const trigger = event.target.closest?.(
-          '#newButton, #setupHelp, #addGroupExpense, #editSelectedTransactions, #deleteSelectedTransactions, #okayAll, #deleteAllDuplicates, [data-save-review], [data-edit-row], [data-delete-row], [data-correct], [data-delete], [data-manage-choice], [data-transaction-calendar], [data-transaction-multi]');
+          '#newButton, #setupHelp, #addGroupExpense, #editSelectedTransactions, #deleteSelectedTransactions, #okayAll, #deleteAllDuplicates, [data-save-review], [data-edit-row], [data-delete-row], [data-correct], [data-delete], [data-manage-choice], [data-transaction-calendar], [data-transaction-multi], [data-searchable-choice]');
         if (trigger && !trigger.disabled) trigger.focus({ preventScroll: true });
       }, true);
       // Keep calendar redraws in the same native dialog so the browser retains
@@ -4401,15 +4401,62 @@
       }
 
 
+      function searchableChoice(id, label) {
+        return '<div class="field"><label for="' + id + 'Trigger">' + esc(label) +
+          '</label><input id="' + id + '" type="hidden"><button type="button" class="transaction-multi-trigger" id="' +
+          id + 'Trigger" data-searchable-choice aria-haspopup="dialog"><span>Choose a ' + label.toLowerCase() + '</span><span aria-hidden="true">⌄</span></button></div>';
+      }
+      function syncSearchableChoice(id, label) {
+        $("#" + id + "Trigger span").textContent = $("#" + id).value || "Choose a " + label.toLowerCase();
+      }
+      function bindSearchableChoice(id, label, choices) {
+        $("#" + id + "Trigger").onclick = () => {
+          if (state.saveBusy) return;
+          const options = [...new Set(choices())].sort((a, b) => a.localeCompare(b, settings()?.locale, { sensitivity: "base", numeric: true }));
+          let selected = $("#" + id).value;
+          showModalContent('<dialog class="modal" aria-labelledby="choiceTitle"><div class="modal-head"><h2 id="choiceTitle">' + esc(label) +
+            '</h2><button type="button" class="close" aria-label="Close dialog">×</button></div>' +
+            '<div class="field"><label for="choiceSearch">Search options</label><input type="search" id="choiceSearch" autofocus></div>' +
+            '<div class="multi-options">' + options.map((value, index) =>
+              '<label class="multi-option" data-choice-label="' + esc(value.toLowerCase()) + '"><input type="radio" name="singleChoice" value="' +
+              esc(value) + '"' + (value === selected ? ' checked' : '') + '><span>' + esc(value) + '</span></label>').join('') +
+            '</div><p id="choiceEmpty"' + (options.length ? ' hidden' : '') + '>No matching options.</p>' +
+            '<p id="choiceCount" role="status"></p><div class="modal-footer"><button type="button" class="button outline" id="choiceCancel">Cancel</button>' +
+            '<button type="button" class="button" id="choiceApply"' + (!selected || !options.includes(selected) ? ' disabled' : '') + '>Apply selection</button></div></dialog>');
+          const filter = () => {
+            const query = $("#choiceSearch").value.trim().toLowerCase();
+            let visible = 0;
+            document.querySelectorAll("[data-choice-label]").forEach(row => {
+              row.hidden = !row.dataset.choiceLabel.includes(query);
+              if (!row.hidden) visible++;
+            });
+            $("#choiceEmpty").hidden = visible > 0;
+            $("#choiceCount").textContent = visible + " matching options";
+          };
+          $("#choiceSearch").oninput = filter;
+          document.querySelectorAll('input[name="singleChoice"]').forEach(input => {
+            input.onchange = () => { selected = input.value; $("#choiceApply").disabled = false; };
+          });
+          $(".close").onclick = $("#choiceCancel").onclick = () => closeModal();
+          $("#choiceApply").onclick = () => {
+            if (!options.includes(selected)) return;
+            closeModal();
+            $("#" + id).value = selected;
+            $("#" + id).onchange?.();
+            syncSearchableChoice(id, label);
+          };
+          filter();
+        };
+      }
       function automaticManager() {
         const entries = state.data?.automaticEntries || [];
         return (state.data?.automaticErrors || []).map(error => '<p class="notice warning">' + esc(error) + '</p>').join("") +
           '<div class="notice">Monthly entries are recorded when you open or refresh Kashlo. Choose a first due date; missed months are added too. Days beyond the end of a month use its last day. Each added transaction appears in Review.</div>' +
           '<div class="card"><form id="automaticForm" aria-label="Monthly automatic entry"><input id="automaticId" type="hidden"><div class="formgrid">' +
           '<div class="field"><label for="automaticType">Journal</label><select id="automaticType">' + selectOptions(["expense","income","investment"], "expense") + '</select></div>' +
-          '<div class="field"><label for="automaticDescription">Description</label><select id="automaticDescription" required></select></div>' +
+          searchableChoice("automaticDescription", "Description") +
           '<div class="field"><label for="automaticAmount">Amount</label><input id="automaticAmount" type="number" inputmode="decimal" min="0.01" step="0.01" max="' + settings().limits.maximumAmount + '" required></div>' +
-          '<div class="field"><label for="automaticCategory">Category</label><select id="automaticCategory" required></select></div>' +
+          searchableChoice("automaticCategory", "Category") +
           '<div class="field"><label for="automaticFirstDate">First due date</label><input id="automaticFirstDate" type="date" min="' + settings().year + '-01-01" max="' + settings().year + '-12-31" required><small>Repeats on this day each month.</small></div>' +
           '<div class="field" id="automaticGroupField"><label for="automaticGroup">Expense group (optional)</label><select id="automaticGroup"><option value="">No group</option>' + selectOptions(state.data.trips || [], "") + '</select></div>' +
           '<div class="field" id="automaticMethodField"><label for="automaticMethod">Payment method (optional)</label><select id="automaticMethod"><option value="">Not recorded</option>' + selectOptions(paymentMethods(), "") + '</select></div>' +
@@ -4434,6 +4481,7 @@
           const type = $("#automaticType").value, name = $("#automaticDescription").value;
           const record = state.data.mappings[type]?.find(item => item.description === name);
           if (record) $("#automaticCategory").value = record.category;
+          syncSearchableChoice("automaticCategory", "Category");
           const defaults = descriptionDefaults(type, name);
           $("#automaticAmount").value = defaults.amounts.length === 1 ? String(defaults.amounts[0]) : "";
           $("#automaticMethod").value = defaults.paymentMethod;
@@ -4442,13 +4490,17 @@
         }
         function fillJournal() {
           const type = $("#automaticType").value;
-          $("#automaticDescription").innerHTML = '<option value="">Choose a description</option>' +
-            selectOptions((state.data.mappings[type] || []).map(item => item.description).sort(), "");
-          $("#automaticCategory").innerHTML = '<option value="">Choose a category</option>' + selectOptions(state.data.categories[type] || [], "");
+          $("#automaticDescription").value = "";
+          $("#automaticCategory").value = "";
+          syncSearchableChoice("automaticDescription", "Description");
+          syncSearchableChoice("automaticCategory", "Category");
           $("#automaticGroupField").hidden = type !== "expense";
           $("#automaticMethodField").hidden = $("#automaticDetailField").hidden = type === "income";
           fillDescription();
         }
+        bindSearchableChoice("automaticDescription", "Description", () =>
+          (state.data.mappings[$("#automaticType").value] || []).map(item => item.description));
+        bindSearchableChoice("automaticCategory", "Category", () => state.data.categories[$("#automaticType").value] || []);
         $("#automaticType").onchange = fillJournal;
         $("#automaticDescription").onchange = fillDescription;
         $("#automaticMethod").onchange = fillDetails;
@@ -4472,7 +4524,9 @@
             $("#automaticDetail").value = entry.paymentDetail || "";
             $("#automaticCancel").hidden = false;
             $("#automaticSave").textContent = "Save schedule changes";
-            $("#automaticDescription").focus();
+            syncSearchableChoice("automaticDescription", "Description");
+            syncSearchableChoice("automaticCategory", "Category");
+            $("#automaticDescriptionTrigger").focus();
           };
         });
         const automaticRequests = new Map();
@@ -4498,6 +4552,13 @@
         });
         $("#automaticForm").onsubmit = event => {
           event.preventDefault();
+          for (const [id, label] of [["automaticDescription", "Description"], ["automaticCategory", "Category"]]) {
+            if (!$("#" + id).value) {
+              $("#automaticError").textContent = "Choose a " + label.toLowerCase() + ".";
+              $("#" + id + "Trigger").focus();
+              return;
+            }
+          }
           save({ action: "save", id: $("#automaticId").value || undefined, type: $("#automaticType").value,
             description: $("#automaticDescription").value, amount: $("#automaticAmount").value,
             category: $("#automaticCategory").value, firstDate: $("#automaticFirstDate").value,

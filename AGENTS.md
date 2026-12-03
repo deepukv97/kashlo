@@ -18,6 +18,11 @@
 - Before every commit and push, review the exact staged files and diff for personal data and credentials. Check newly added files, not just existing tracked files. `.gitignore` does not protect data pasted into source or documentation, or files already tracked.
 - Do not publish a value when its sensitivity is uncertain. Replace it with a safe placeholder or exclude the file, and report what was omitted.
 
+## Selection controls
+
+- Use Kashlo's searchable selection dialog for long lists such as descriptions, categories, and months. Match the existing trigger, search field, scrollable options, selection indicators, Cancel, and Apply selection controls. Use single selection for one-value fields and multiple selection for filters.
+- Keep native selects for short lists such as journal, payment method, account/app, and expense groups when they contain only a few items. Preserve current form values when a picker is cancelled and return focus to its trigger.
+
 ## Web platform guidance and verification
 
 - For HTML, CSS, browser JavaScript, accessibility, and mobile UI work, consult [Modern Web Guidance](https://github.com/GoogleChrome/modern-web-guidance-src) before implementation. Use the installed `modern-web-guidance` skill when available: search the specific UI capability, then retrieve and apply relevant guides. Do not install tools or rewrite working features just to satisfy a scan.
