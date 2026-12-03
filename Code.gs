@@ -2395,7 +2395,7 @@ function addLookupOption(input) {
         workspaceConfig_().limits.descriptionLength +
         " characters.",
     );
-  return withWorkspaceWrite_(input, () => {
+  return withWorkspaceWrite_(input, defaults => {
     const book = book_(),
       sheet = requiredSheet_(book, workspaceConfig_().lookupSheets[input.type]),
       c = workspaceConfig_().layout.lookup;
@@ -2495,6 +2495,7 @@ function addLookupOption(input) {
           { column: c.description, ascending: true },
         ]);
     }
+    if (defaults) storeDescriptionDefaults_(book, input.type, name, defaults);
     return { ok: true, created: true, name };
   }, () => {
     if (input.kind === "description") {
@@ -2502,6 +2503,7 @@ function addLookupOption(input) {
       const exists = mappingRows_(requiredSheet_(book, workspaceConfig_().lookupSheets[input.type]))
         .some(row => normalized_(row[c.description - 1]) === normalized_(name));
       if (!exists) assertDescriptionJournal_(book, input.type, name);
+      if (input.defaults !== undefined) return descriptionDefaults_(book, input.type, input.defaults);
     }
   });
 }
@@ -2658,7 +2660,9 @@ function managedChoicePlan_(input) {
     });
     lookupReferences = { journal, target, rows };
   }
-  return { ...plan, sheet, c, categories, mappings, category, lookupReferences };
+  const defaults = input.kind === "description" && input.action === "edit" && input.defaults !== undefined
+    ? descriptionDefaults_(book, input.type, input.defaults) : null;
+  return { ...plan, sheet, c, categories, mappings, category, lookupReferences, defaults };
 }
 // Removing a master choice clears its matching references; financial rows and amounts stay.
 // Category and group renames update recorded references; description/payment edits retain history.
@@ -2686,6 +2690,19 @@ function manageChoice(input) {
       ensurePaymentStorage_(book);
       const records = paymentRecords_(book);
       const sheet = book.getSheetByName(workspaceConfig_().paymentMethodsSheet);
+      const defaults = savedAmounts_(book);
+      if (defaults.some(record => record.paymentMethod === plan.method &&
+          (input.kind === "paymentType" || normalized_(record.paymentDetail) === normalized_(name)))) {
+        writeSavedAmounts_(book, defaults.map(record => {
+          if (record.paymentMethod !== plan.method ||
+              (input.kind === "paymentName" && normalized_(record.paymentDetail) !== normalized_(name))) return record;
+          return { ...record,
+            paymentMethod: input.kind === "paymentType"
+              ? (input.action === "edit" ? newName : "") : record.paymentMethod,
+            paymentDetail: input.kind === "paymentName" && input.action === "edit" ? newName :
+              (input.kind === "paymentType" && input.action === "edit" ? record.paymentDetail : "") };
+        }));
+      }
       const affected = records.filter(r => r.method === plan.method &&
         (input.kind === "paymentType" || normalized_(r.name) === normalized_(name)));
       if (input.action === "remove") {
@@ -2737,6 +2754,7 @@ function manageChoice(input) {
             record.type === input.type && normalized_(record.description) === normalized_(name)
               ? (input.action === "remove" ? [] : [{ ...record, description: newName }]) : [record]));
       }
+      if (plan.defaults) storeDescriptionDefaults_(book, input.type, newName, plan.defaults);
       replaceChoiceColumn_(sheet, c.description, next.map(row => row.description));
       replaceChoiceColumn_(sheet, c.category, next.map(row => row.category));
       if (input.kind === "category") {
@@ -2754,11 +2772,11 @@ function manageChoice(input) {
 function savedAmounts_(book) {
   const sheet = book.getSheetByName(workspaceConfig_().savedAmountsSheet);
   if (!sheet || sheet.getLastRow() < 2) return [];
-  return sheet.getRange(2, 1, sheet.getLastRow() - 1, 3).getValues().flatMap(row => {
+  return sheet.getRange(2, 1, sheet.getLastRow() - 1, Math.min(5, sheet.getMaxColumns())).getValues().flatMap(row => {
     try {
       const amounts = JSON.parse(row[2]);
       if (!Array.isArray(amounts)) return [];
-      return [{ type: String(row[0]), description: String(row[1]), amounts:
+      return [{ type: String(row[0]), description: String(row[1]), paymentMethod: String(row[3] || ""), paymentDetail: String(row[4] || ""), amounts:
         amounts.filter(value => typeof value === "number" && isFinite(value) && value > 0 &&
           value <= workspaceConfig_().limits.maximumAmount) }];
     } catch (error) { return []; }
@@ -2769,10 +2787,11 @@ function writeSavedAmounts_(book, records) {
   if (!sheet) sheet = book.insertSheet(workspaceConfig_().savedAmountsSheet);
   const height = Math.max(sheet.getLastRow(), records.length + 1);
   if (height > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), height - sheet.getMaxRows());
-  const rows = [["Journal", "Description", "Amounts"], ...records.map(record =>
-    [record.type, record.description, JSON.stringify(record.amounts)])];
-  sheet.getRange(1, 1, height, 3).setRichTextValues(Array.from({ length: height }, (_, i) =>
-    (rows[i] || ["", "", ""]).map(value => SpreadsheetApp.newRichTextValue().setText(value).build())));
+  if (sheet.getMaxColumns() < 5) sheet.insertColumnsAfter(sheet.getMaxColumns(), 5 - sheet.getMaxColumns());
+  const rows = [["Journal", "Description", "Amounts", "Payment method", "Account / app"], ...records.map(record =>
+    [record.type, record.description, JSON.stringify(record.amounts), record.paymentMethod || "", record.paymentDetail || ""])];
+  sheet.getRange(1, 1, height, 5).setRichTextValues(Array.from({ length: height }, (_, i) =>
+    (rows[i] || ["", "", "", "", ""]).map(value => SpreadsheetApp.newRichTextValue().setText(value).build())));
 }
 function saveDescriptionAmounts(input) {
   return withWorkspaceWrite_(input, plan => {
@@ -2793,7 +2812,30 @@ function saveDescriptionAmounts(input) {
       throw new Error("Enter up to 20 amounts greater than zero, with at most two decimal places.");
     const records = savedAmounts_(book).filter(record =>
       record.type !== type || normalized_(record.description) !== normalized_(description));
-    if (input.amounts.length) records.push({ type, description, amounts: [...new Set(input.amounts)] });
+    const existing = savedAmounts_(book).find(record => record.type === type &&
+      normalized_(record.description) === normalized_(description));
+    if (input.amounts.length || existing?.paymentMethod)
+      records.push({ ...existing, type, description, amounts: [...new Set(input.amounts)] });
     return { book, records };
   });
+}
+
+
+function descriptionDefaults_(book, type, input) {
+  if (!input || !Array.isArray(input.amounts) || input.amounts.length > 20 ||
+      input.amounts.some(value => typeof value !== "number" || !isFinite(value) ||
+        value <= 0 || value > workspaceConfig_().limits.maximumAmount ||
+        Math.abs(value * 100 - Math.round(value * 100)) > 0.000001))
+    throw new Error("Enter up to 20 positive amounts with at most two decimal places.");
+  return { amounts: [...new Set(input.amounts)], ...paymentValues_(book, {
+    type, paymentMethod: input.paymentMethod || "", paymentDetail: input.paymentDetail || ""
+  }) };
+}
+function storeDescriptionDefaults_(book, type, description, defaults) {
+  const records = savedAmounts_(book).filter(record =>
+    record.type !== type || normalized_(record.description) !== normalized_(description));
+  if (defaults.amounts.length || defaults.paymentMethod)
+    records.push({ type, description, ...defaults });
+  if (records.length || book.getSheetByName(workspaceConfig_().savedAmountsSheet))
+    writeSavedAmounts_(book, records);
 }

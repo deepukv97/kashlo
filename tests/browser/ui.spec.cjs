@@ -499,14 +499,30 @@ test('saved amounts fill new entries, offer multiple choices and preserve manual
   await expect(page.locator('#entryAmount')).toHaveValue('');
   await page.locator('#cancelEntry').click();
   await navigate(page, 'payments');
-  await page.locator('[data-manage="amounts"]').click();
-  await page.locator('#savedAmountSearch').fill('no matching sample');
-  await expect(page.locator('#savedAmountResultCount')).toHaveText('No matching descriptions.');
-  await page.locator('#savedAmountSearch').fill('25');
-  await expect(page.locator('#savedAmountResultCount')).toHaveText('1 matching descriptions');
-  await page.locator('#savedAmountSearch').fill('meal');
-  await expect(page.locator('#savedAmountSearch')).toBeFocused();
-  await expect(page.locator('#savedAmountResultCount')).toHaveText('1 matching descriptions');
-  await page.getByRole('button', { name: 'Choose Sample meal', exact: true }).click();
-  await expect(page.locator('#savedAmountValues')).toHaveValue('12, 25');
+  await expect(page.locator('[data-manage="amounts"]')).toHaveCount(0);
+  await page.locator('#lookupSearch').fill('meal');
+  await expect(page.locator('#lookupSearch')).toBeFocused();
+  await page.getByRole('button', { name: 'Edit Sample meal', exact: true }).click();
+  await expect(page.locator('#manageDefaultAmounts')).toHaveValue('12, 25');
+  await page.locator('#manageDefaultMethod').selectOption('Card');
+  await page.locator('#manageDefaultDetail').selectOption('Sample card');
+  await page.locator('#saveManageChoice').click();
+  const call = await page.evaluate(() => __calls.find(call => call.method === 'manageChoice'));
+  expect(call.args.defaults).toEqual({ amounts: [12, 25], paymentMethod: 'Card', paymentDetail: 'Sample card' });
+});
+
+test('description defaults fill payments but preserve manually chosen payments', async ({ page }) => {
+  await page.evaluate(() => {
+    state.data.savedAmounts = [{ type: 'expense', description: 'Sample meal', amounts: [12],
+      paymentMethod: 'Card', paymentDetail: 'Sample card' }];
+  });
+  await page.locator('#newButton').click();
+  await page.locator('#entryDescription').fill('Sample meal');
+  await expect(page.locator('#entryAmount')).toHaveValue('12');
+  await expect(page.locator('#entryPaymentMethod')).toHaveValue('Card');
+  await expect(page.locator('#entryPaymentDetail')).toHaveValue('Sample card');
+  await page.locator('#entryPaymentMethod').selectOption('Cash');
+  await page.locator('#entryDescription').fill('Other sample');
+  await page.locator('#entryDescription').fill('Sample meal');
+  await expect(page.locator('#entryPaymentMethod')).toHaveValue('Cash');
 });

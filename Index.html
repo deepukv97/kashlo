@@ -4327,6 +4327,7 @@
             '</label><select id="manageChoiceCategory" required><option value="">Choose a category</option>' +
             selectOptions(categories, choice.previousCategory) +
             '</select></div>' : '') +
+          (needsCategory ? descriptionDefaultFields("manageDefault", choice.type, descriptionDefaults(choice.type, choice.name)) : "") +
           '</div><p id="manageChoiceError" class="formerror" role="alert"></p><div class="modal-footer">' +
           '<button type="button" class="button outline" id="cancelManageChoice" autofocus>Cancel</button>' +
           '<button class="button' + (editing ? '' : ' danger') + '" id="saveManageChoice">' +
@@ -4335,13 +4336,18 @@
         $(".close").onclick = close;
         $("#cancelManageChoice").onclick = close;
         (editing ? $("#manageChoiceName") : $("#cancelManageChoice")).focus();
+        if (needsCategory) bindDescriptionDefaults("manageDefault");
         const requestId = id();
         $("#manageChoiceForm").onsubmit = async event => {
           event.preventDefault();
           if (state.saveBusy) return;
           const payload = { ...choice, requestId, confirmed: !editing };
           if (editing) payload.newName = $("#manageChoiceName").value;
-          if (needsCategory) payload.category = $("#manageChoiceCategory").value;
+          if (needsCategory) {
+            payload.category = $("#manageChoiceCategory").value;
+            try { payload.defaults = readDescriptionDefaults("manageDefault"); }
+            catch (error) { $("#manageChoiceError").textContent = error.message; return; }
+          }
           setSaveBusy(true);
           $("#saveManageChoice").disabled = true;
           $("#manageChoiceError").textContent = "";
@@ -4368,7 +4374,6 @@
             ["categories", "Categories"],
             ["payments", "Payment methods"],
             ["groups", "Expense groups"],
-            ["amounts", "Saved amounts"],
           ]
             .map(
               ([key, label]) =>
@@ -4386,81 +4391,43 @@
           "</div>";
         return (
           tabs +
-          (state.manageSection === "amounts" ? savedAmountManager() :
-            state.manageSection === "payments" ? payments() :
+          (state.manageSection === "payments" ? payments() :
             state.manageSection === "groups" ? groupManager() : lookupManager())
         );
       }
-      function managedDescriptions() {
-        return ["expense", "income", "investment"].flatMap(type =>
-          (state.data?.mappings?.[type] || []).map(record => ({ ...record, type })));
+
+      function descriptionDefaults(type, description) {
+        const preset = (state.data?.savedAmounts || []).find(record => record.type === type &&
+          record.description.trim().toLowerCase() === String(description).trim().toLowerCase());
+        const method = type !== "income" && paymentMethods().includes(preset?.paymentMethod) ? preset.paymentMethod : "";
+        const detail = (state.data?.paymentOptions?.[method] || []).includes(preset?.paymentDetail) ? preset.paymentDetail : "";
+        return { amounts: preset?.amounts || [], paymentMethod: method, paymentDetail: detail };
       }
-      function savedAmountManager() {
-        return '<div class="card"><h2>Saved amounts</h2><p>Choose a description and save common amounts. One amount fills automatically for new transactions. Multiple amounts appear as choices. You can always type another amount.</p>' +
-          '<search class="filters"><input id="savedAmountSearch" type="search" aria-label="Search descriptions and saved amounts" placeholder="Search description, category or amount…"></search>' +
-          '<div id="savedAmountResults"></div><p id="savedAmountResultCount" role="status"></p>' +
-          '<form id="savedAmountForm" aria-label="Saved amounts" hidden><input id="savedAmountDescription" type="hidden"><h3 id="savedAmountSelected"></h3>' +
-          '<div class="field"><label for="savedAmountValues">Amounts, separated by commas</label><input id="savedAmountValues" type="text" maxlength="300" aria-describedby="savedAmountHelp"><small id="savedAmountHelp">Use a dot for decimals. Leave empty to remove saved amounts.</small></div><p id="savedAmountError" class="formerror" role="alert"></p><div class="modal-footer"><button class="button" id="saveAmounts">Save amounts</button></div></form></div>';
+      function descriptionDefaultFields(prefix, type, defaults = { amounts: [] }) {
+        return '<div class="field full"><label for="' + prefix + 'Amounts">Saved amounts (optional)</label><input id="' +
+          prefix + 'Amounts" maxlength="300" value="' + esc(defaults.amounts.join(", ")) +
+          '"><small>Separate amounts with commas. One amount fills automatically for new transactions.</small></div>' +
+          (type === "income" ? "" : '<div class="field"><label for="' + prefix + 'Method">Payment method (optional)</label><select id="' +
+          prefix + 'Method"><option value="">No default</option>' + selectOptions(paymentMethods(), defaults.paymentMethod || "") +
+          '</select></div><div class="field"><label for="' + prefix + 'Detail">Account / app (optional)</label><select id="' +
+          prefix + 'Detail"><option value="">No default</option>' +
+          selectOptions(state.data?.paymentOptions?.[defaults.paymentMethod] || [], defaults.paymentDetail || "") + '</select></div>');
       }
-      function bindSavedAmounts() {
-        const records = managedDescriptions().sort((a, b) => a.description.localeCompare(b.description));
-        const presetFor = record => (state.data?.savedAmounts || []).find(item =>
-          item.type === record.type && item.description.trim().toLowerCase() === record.description.trim().toLowerCase());
-        function showResults() {
-          const query = $("#savedAmountSearch").value.trim().toLowerCase();
-          let count = 0;
-          $("#savedAmountResults").innerHTML = records.map((record, index) => {
-            const amounts = presetFor(record)?.amounts || [];
-            if (![record.description, record.category, record.type, ...amounts, ...amounts.map(money)].join(" ").toLowerCase().includes(query)) return "";
-            count++;
-            return '<div class="reviewitem"><div><h3>' + esc(record.description) +
-              '</h3><p>' + esc(record.type + " · " + record.category) + '</p><p>' +
-              (amounts.length ? amounts.map(value => esc(money(value))).join(" · ") : "No saved amounts") +
-              '</p></div><button type="button" class="button outline" data-saved-amount-index="' + index +
-              '">Choose<span class="visually-hidden"> ' + esc(record.description) + '</span></button></div>';
-          }).join("");
-          $("#savedAmountResultCount").textContent = count ? count + " matching descriptions" : "No matching descriptions.";
-          document.querySelectorAll("[data-saved-amount-index]").forEach(button => {
-            button.onclick = () => {
-              if (state.saveBusy) return;
-              const index = Number(button.dataset.savedAmountIndex), record = records[index];
-              $("#savedAmountDescription").value = String(index);
-              $("#savedAmountSelected").textContent = record.description + " · " + record.type;
-              $("#savedAmountValues").value = (presetFor(record)?.amounts || []).join(", ");
-              $("#savedAmountForm").hidden = false;
-              $("#savedAmountValues").focus();
-            };
-          });
-        }
-        $("#savedAmountSearch").oninput = showResults;
-        showResults();
-        let requestId = id();
-        $("#savedAmountForm").onsubmit = async event => {
-          event.preventDefault();
-          if (state.saveBusy) return;
-          const record = records[Number($("#savedAmountDescription").value)];
-          if (!record || $("#savedAmountDescription").value === "") return;
-          const raw = $("#savedAmountValues").value.trim();
-          const amounts = raw ? raw.split(",").map(value => Number(value.trim())) : [];
-          if (amounts.length > 20 || amounts.some(value => !Number.isFinite(value) || value <= 0 ||
-              value > settings().limits.maximumAmount || Math.abs(value * 100 - Math.round(value * 100)) > 0.000001)) {
-            $("#savedAmountError").textContent = "Enter up to 20 positive amounts with at most two decimal places.";
-            return;
-          }
-          setSaveBusy(true);
-          $("#saveAmounts").disabled = true;
-          try {
-            await rpc("saveDescriptionAmounts", { ...record, amounts, requestId });
-            requestId = id();
-            toast("Saved amounts updated.");
-            await refresh({ incremental: true });
-          } catch (error) {
-            $("#savedAmountError").textContent = error.message + " Refresh and check saved amounts if the result is uncertain.";
-          } finally {
-            setSaveBusy(false);
-            if ($("#saveAmounts")) $("#saveAmounts").disabled = false;
-          }
+      function bindDescriptionDefaults(prefix) {
+        const method = $("#" + prefix + "Method");
+        if (method) method.onchange = () => {
+          $("#" + prefix + "Detail").innerHTML = '<option value="">No default</option>' +
+            selectOptions(state.data?.paymentOptions?.[method.value] || [], "");
         };
+      }
+      function readDescriptionDefaults(prefix) {
+        const raw = $("#" + prefix + "Amounts").value.trim();
+        const amounts = raw ? raw.split(",").map(value => Number(value.trim())) : [];
+        if (amounts.length > 20 || amounts.some(value => !Number.isFinite(value) || value <= 0 ||
+            value > settings().limits.maximumAmount || Math.abs(value * 100 - Math.round(value * 100)) > 0.000001))
+          throw new Error("Enter up to 20 positive amounts with at most two decimal places.");
+        return { amounts, paymentMethod: $("#" + prefix + "Method")?.value || "",
+          paymentDetail: $("#" + prefix + "Detail")?.value || "" };
       }
       function lookupManager() {
         const type = state.lookupType,
@@ -4483,7 +4450,7 @@
           '<div class="field"><label for="lookupName">' + (descriptions ? "Description" : "Category name") +
           '</label><input id="lookupName" required maxlength="180" placeholder="' +
           (descriptions ? "For example, Freelance work" : "For example, Education") +
-          '"></div>' + categoryField + '</div><div class="modal-footer"><button class="button" id="saveLookup" ' +
+          '"></div>' + categoryField + (descriptions ? descriptionDefaultFields("lookupDefault", type) : "") + '</div><div class="modal-footer"><button class="button" id="saveLookup" ' +
           (!loaded() ? "disabled" : "") + '>Add ' + (descriptions ? "description" : "category") +
           '</button></div><p class="formerror" id="lookupError" role="alert"></p></form></div>';
         const entries = descriptions
@@ -4500,17 +4467,26 @@
           (descriptions ? '<div class="field" style="margin-bottom:16px"><label for="lookupSearch">Search saved descriptions</label><input id="lookupSearch" type="search" placeholder="Search description or category…" autocomplete="off" value="' + esc(state.lookupSearch) + '"></div>' : '') +
           '<div class="tablewrap lookup-list" style="max-height:420px"><table role="table"><thead><tr>' +
           (descriptions ? "<th>Description</th>" : "") +
-          "<th>Category</th><th>Actions</th></tr></thead><tbody>" +
+          "<th>Category</th>" + (descriptions ? "<th>Saved amounts</th><th>Payment method</th><th>Account / app</th>" : "") + "<th>Actions</th></tr></thead><tbody>" +
           entries
             .map(
               (entry) =>
-                '<tr role="row"' + (descriptions ? ' data-lookup-search="' + esc((entry.description + " " + entry.category).toLowerCase()) + '"' : '') + '>' +
+                '<tr role="row"' + (descriptions ? ' data-lookup-search="' + esc([entry.description, entry.category, ...descriptionDefaults(type, entry.description).amounts,
+                    ...descriptionDefaults(type, entry.description).amounts.map(money),
+                    descriptionDefaults(type, entry.description).paymentMethod,
+                    descriptionDefaults(type, entry.description).paymentDetail].join(" ").toLowerCase()) + '"' : '') + '>' +
                 (descriptions
                   ? '<td role="cell" class="lookup-description">' + esc(entry.description) + "</td>"
                   : "") +
                 '<td role="cell" class="lookup-category" data-label="Category">' +
                 esc(entry.category || "Missing category") +
-                '</td><td role="cell" class="lookup-actions">' + manageChoiceActions({ kind: descriptions ? "description" : "category",
+                '</td>' + (descriptions ? '<td role="cell" class="lookup-category" data-label="Saved amounts">' +
+                  descriptionDefaults(type, entry.description).amounts.map(value => esc(money(value))).join(", ") +
+                  '</td><td role="cell" class="lookup-category" data-label="Payment method">' +
+                  esc(descriptionDefaults(type, entry.description).paymentMethod || "—") +
+                  '</td><td role="cell" class="lookup-category" data-label="Account / app">' +
+                  esc(descriptionDefaults(type, entry.description).paymentDetail || "—") + '</td>' : '') +
+                '<td role="cell" class="lookup-actions">' + manageChoiceActions({ kind: descriptions ? "description" : "category",
                   type, name: descriptions ? entry.description : entry.category,
                   previousCategory: descriptions ? entry.category : "" }) + "</td></tr>",
             )
@@ -5154,7 +5130,6 @@
         prepareFormAccessibility($("#content"));
         announceView();
         bindTransactionSelection();
-        if (state.view === "payments" && state.manageSection === "amounts") bindSavedAmounts();
         if (state.view === "profile") bindProfile();
         document.querySelectorAll("[data-dashboard]").forEach((button) => {
           button.onclick = () => {
@@ -5200,6 +5175,7 @@
             render();
           };
           if (state.manageSection === "descriptions") {
+            bindDescriptionDefaults("lookupDefault");
             const search = $("#lookupSearch");
             const filterDescriptions = () => {
               const query = search.value.trim().toLowerCase();
@@ -5246,6 +5222,8 @@
               requestId: id(),
             };
             if (descriptions) {
+              try { payload.defaults = readDescriptionDefaults("lookupDefault"); }
+              catch (error) { $("#lookupError").textContent = error.message; return; }
               payload.category = $("#lookupCategory").value;
               payload.newCategory =
                 payload.category === "__new__"
@@ -6066,6 +6044,20 @@
         };
         // Exact matches select journal/category for new entries. Prefer the current
         // journal for shared labels; otherwise switch only for an unambiguous journal.
+        let previousSuggestedPayment = null;
+        let paymentEdited = false;
+        $("#entryPaymentMethod").addEventListener("change", () => { paymentEdited = true; });
+        $("#entryPaymentDetail").addEventListener("change", () => { paymentEdited = true; });
+        function applyDescriptionPayment() {
+          if (transaction || queuedJob || paymentEdited) return;
+          const defaults = descriptionDefaults($("#entryType").value, $("#entryDescription").value);
+          if (defaults.paymentMethod || previousSuggestedPayment) {
+            $("#entryPaymentMethod").value = defaults.paymentMethod;
+            populatePayment();
+            $("#entryPaymentDetail").value = defaults.paymentDetail;
+            previousSuggestedPayment = defaults.paymentMethod || null;
+          }
+        }
         let previousSuggestedAmount = null;
         function updateSavedAmountChoices() {
           const description = $("#entryDescription").value.trim().toLowerCase();
@@ -6125,7 +6117,7 @@
           }
         });
         const changeJournal = $("#entryType").onchange;
-        $("#entryType").onchange = () => { changeJournal(); updateSavedAmountChoices(); };
+        $("#entryType").onchange = () => { changeJournal(); updateSavedAmountChoices(); applyDescriptionPayment(); };
         $("#entryDescription").oninput = () => {
           const query = $("#entryDescription").value.trim().toLowerCase();
           const matches = query ? descriptionMappings().filter(mapping =>
@@ -6143,6 +6135,7 @@
           }
           populateDescriptions();
           updateSavedAmountChoices();
+          applyDescriptionPayment();
         };
         updateSavedAmountChoices();
         // Allocate one request ID per opened entry dialog and reuse it for retries.

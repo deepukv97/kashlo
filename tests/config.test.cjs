@@ -7315,3 +7315,29 @@ test("saved amounts validate, deduplicate, rename with descriptions and can be r
     requestId: crypto.randomUUID() });
   assert.equal(api.getData().savedAmounts.length, 0);
 });
+
+
+test("description creation and editing store validated optional defaults atomically", () => {
+  const f = fixture(), api = f.context;
+  api.getData();
+  api.managePaymentOption({ action: "add", method: "UPI", name: "Sample pay", requestId: crypto.randomUUID() });
+  const input = { kind: "description", type: "expense", name: "Sample service", category: "Food",
+    defaults: { amounts: [15, 30], paymentMethod: "UPI", paymentDetail: "Sample pay" },
+    requestId: crypto.randomUUID() };
+  api.addLookupOption(input);
+  let preset = api.getData().savedAmounts.find(record => record.description === input.name);
+  assert.equal(preset.paymentDetail, "Sample pay");
+  assert.deepEqual(Array.from(preset.amounts), [15, 30]);
+  api.manageChoice({ kind: "description", action: "edit", type: "expense", name: input.name,
+    newName: "Sample service renamed", previousCategory: "Food", category: "Food",
+    defaults: { amounts: [], paymentMethod: "Cash", paymentDetail: "" }, requestId: crypto.randomUUID() });
+  preset = api.getData().savedAmounts.find(record => record.description === "Sample service renamed");
+  assert.equal(preset.paymentMethod, "Cash");
+  assert.equal(preset.amounts.length, 0);
+  api.manageChoice({ kind: "paymentType", action: "remove", name: "Cash", confirmed: true,
+    requestId: crypto.randomUUID() });
+  assert.equal(api.getData().savedAmounts.find(record => record.description === "Sample service renamed").paymentMethod, "");
+  assert.throws(() => api.addLookupOption({ ...input, name: "Invalid sample",
+    defaults: { amounts: [1], paymentMethod: "Unknown", paymentDetail: "" }, requestId: crypto.randomUUID() }), /payment method/);
+  assert.equal(api.getData().mappings.expense.some(record => record.description === "Invalid sample"), false);
+});
