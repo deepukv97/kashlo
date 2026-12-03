@@ -491,7 +491,13 @@ test('saved amounts fill new entries, offer multiple choices and preserve manual
   await page.locator('#cancelEntry').click();
   await navigate(page, 'payments');
   await page.locator('[data-manage="amounts"]').click();
-  await expect(page.locator('#savedAmountForm')).toBeVisible();
-  await page.locator('#savedAmountDescription').selectOption('0');
+  await page.locator('#savedAmountSearch').fill('no matching sample');
+  await expect(page.locator('#savedAmountResultCount')).toHaveText('No matching descriptions.');
+  await page.locator('#savedAmountSearch').fill('25');
+  await expect(page.locator('#savedAmountResultCount')).toHaveText('1 matching descriptions');
+  await page.locator('#savedAmountSearch').fill('meal');
+  await expect(page.locator('#savedAmountSearch')).toBeFocused();
+  await expect(page.locator('#savedAmountResultCount')).toHaveText('1 matching descriptions');
+  await page.getByRole('button', { name: 'Choose Sample meal', exact: true }).click();
   await expect(page.locator('#savedAmountValues')).toHaveValue('12, 25');
 });

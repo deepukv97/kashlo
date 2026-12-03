@@ -4373,21 +4373,43 @@
       }
       function savedAmountManager() {
         return '<div class="card"><h2>Saved amounts</h2><p>Choose a description and save common amounts. One amount fills automatically for new transactions. Multiple amounts appear as choices. You can always type another amount.</p>' +
-          '<form id="savedAmountForm" aria-label="Saved amounts"><div class="field"><label for="savedAmountDescription">Description</label><select id="savedAmountDescription" required><option value="">Choose a description</option>' +
-          managedDescriptions().map((record, i) => '<option value="' + i + '">' + esc(record.description + ' · ' + record.type) + '</option>').join('') +
-          '</select></div><div class="field"><label for="savedAmountValues">Amounts, separated by commas</label><input id="savedAmountValues" type="text" maxlength="300" aria-describedby="savedAmountHelp"><small id="savedAmountHelp">Use a dot for decimals. Leave empty to remove saved amounts.</small></div><p id="savedAmountError" class="formerror" role="alert"></p><div class="modal-footer"><button class="button" id="saveAmounts">Save amounts</button></div></form></div>' +
-          '<div class="card" style="margin-top:20px"><h2>Configured descriptions</h2>' +
-          (state.data?.savedAmounts || []).map(record => '<p><strong>' + esc(record.description) + '</strong> · ' + esc(record.type) + '<br>' + record.amounts.map(value => esc(money(value))).join(' · ') + '</p>').join('') + '</div>';
+          '<search class="filters"><input id="savedAmountSearch" type="search" aria-label="Search descriptions and saved amounts" placeholder="Search description, category or amount…"></search>' +
+          '<div id="savedAmountResults"></div><p id="savedAmountResultCount" role="status"></p>' +
+          '<form id="savedAmountForm" aria-label="Saved amounts" hidden><input id="savedAmountDescription" type="hidden"><h3 id="savedAmountSelected"></h3>' +
+          '<div class="field"><label for="savedAmountValues">Amounts, separated by commas</label><input id="savedAmountValues" type="text" maxlength="300" aria-describedby="savedAmountHelp"><small id="savedAmountHelp">Use a dot for decimals. Leave empty to remove saved amounts.</small></div><p id="savedAmountError" class="formerror" role="alert"></p><div class="modal-footer"><button class="button" id="saveAmounts">Save amounts</button></div></form></div>';
       }
       function bindSavedAmounts() {
-        const records = managedDescriptions();
-        $("#savedAmountDescription").onchange = () => {
-          const record = records[Number($("#savedAmountDescription").value)];
-          const preset = $("#savedAmountDescription").value !== "" && record &&
-            (state.data?.savedAmounts || []).find(item => item.type === record.type &&
-              item.description.trim().toLowerCase() === record.description.trim().toLowerCase());
-          $("#savedAmountValues").value = preset ? preset.amounts.join(", ") : "";
-        };
+        const records = managedDescriptions().sort((a, b) => a.description.localeCompare(b.description));
+        const presetFor = record => (state.data?.savedAmounts || []).find(item =>
+          item.type === record.type && item.description.trim().toLowerCase() === record.description.trim().toLowerCase());
+        function showResults() {
+          const query = $("#savedAmountSearch").value.trim().toLowerCase();
+          let count = 0;
+          $("#savedAmountResults").innerHTML = records.map((record, index) => {
+            const amounts = presetFor(record)?.amounts || [];
+            if (![record.description, record.category, record.type, ...amounts, ...amounts.map(money)].join(" ").toLowerCase().includes(query)) return "";
+            count++;
+            return '<div class="reviewitem"><div><h3>' + esc(record.description) +
+              '</h3><p>' + esc(record.type + " · " + record.category) + '</p><p>' +
+              (amounts.length ? amounts.map(value => esc(money(value))).join(" · ") : "No saved amounts") +
+              '</p></div><button type="button" class="button outline" data-saved-amount-index="' + index +
+              '">Choose<span class="visually-hidden"> ' + esc(record.description) + '</span></button></div>';
+          }).join("");
+          $("#savedAmountResultCount").textContent = count ? count + " matching descriptions" : "No matching descriptions.";
+          document.querySelectorAll("[data-saved-amount-index]").forEach(button => {
+            button.onclick = () => {
+              if (state.saveBusy) return;
+              const index = Number(button.dataset.savedAmountIndex), record = records[index];
+              $("#savedAmountDescription").value = String(index);
+              $("#savedAmountSelected").textContent = record.description + " · " + record.type;
+              $("#savedAmountValues").value = (presetFor(record)?.amounts || []).join(", ");
+              $("#savedAmountForm").hidden = false;
+              $("#savedAmountValues").focus();
+            };
+          });
+        }
+        $("#savedAmountSearch").oninput = showResults;
+        showResults();
         let requestId = id();
         $("#savedAmountForm").onsubmit = async event => {
           event.preventDefault();
