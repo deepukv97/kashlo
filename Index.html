@@ -1221,6 +1221,18 @@
       .review-amount { float: right; margin-left: 12px; font-variant-numeric: tabular-nums; }
       .review-issues { display: flex; flex-wrap: wrap; gap: 6px; }
       .review-guidance { color: var(--muted); font-size: 12px; line-height: 1.7; padding-left: 18px; }
+      .automatic-heading { flex-wrap: wrap; align-items: center; }
+      .automatic-entry-list { display: grid; gap: 16px; }
+      .automatic-entry-card {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+      .automatic-entry-card > div { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+      .automatic-entry-card h3 { font-size: 16px; margin: 0 0 8px; }
+      .automatic-entry-card p { color: var(--muted); margin: 0; font-size: 12px; line-height: 1.8; }
       .reviewitem > div { min-width: 0; overflow-wrap: anywhere; }
       .reviewitem {
         display: grid;
@@ -4461,13 +4473,13 @@
       function automaticManager() {
         const entries = state.data?.automaticEntries || [];
         return (state.data?.automaticErrors || []).map(error => '<p class="notice warning">' + esc(error) + '</p>').join("") +
-          '<div class="card"><div class="cardhead"><h2>Monthly entries</h2><button type="button" class="button" id="addAutomaticEntry" aria-haspopup="dialog">+ Add monthly entry</button></div><p id="automaticListError" class="formerror" role="alert"></p>' +
-          (!entries.length ? '<p>No monthly entries yet.</p>' : '') + entries.map((entry, index) =>
-            '<article class="reviewitem"><div><h3>' + esc(entry.description) + ' · ' + esc(money(entry.amount)) + '</h3><p>' +
+          '<div class="cardhead automatic-heading"><h2>Monthly entries</h2><button type="button" class="button" id="addAutomaticEntry" aria-haspopup="dialog">+ Add monthly entry</button></div><p id="automaticListError" class="formerror" role="alert"></p>' +
+          (!entries.length ? '<p>No monthly entries yet.</p>' : '') + '<div class="automatic-entry-list">' + entries.map((entry, index) =>
+            '<article class="card automatic-entry-card" aria-labelledby="automaticEntryTitle-' + index + '"><div><h3 id="automaticEntryTitle-' + index + '">' + esc(entry.description) + ' · ' + esc(money(entry.amount)) + '</h3><p>' +
             esc(entry.type + " · " + entry.category + " · from " + dateLabel(entry.firstDate)) + '</p><p>' + (entry.active ? 'Active' : 'Paused') +
-            '</p></div><div class="reviewactions"><button type="button" class="button outline" data-auto-edit="' + index + '">Edit</button><button type="button" class="button outline" data-auto-action="' +
+            '</p></div><footer class="reviewactions"><button type="button" class="button outline" data-auto-edit="' + index + '">Edit</button><button type="button" class="button outline" data-auto-action="' +
             (entry.active ? "pause" : "resume") + '" data-auto-index="' + index + '">' + (entry.active ? "Pause" : "Resume") +
-            '</button><button type="button" class="button outline" data-auto-action="remove" data-auto-index="' + index + '">Remove schedule</button></div></article>').join('') + '</div>';
+            '</button><button type="button" class="button outline" data-auto-action="remove" data-auto-index="' + index + '">Remove schedule</button></footer></article>').join('') + '</div>';
       }
       function automaticFormMarkup() {
         return (

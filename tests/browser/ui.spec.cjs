@@ -598,6 +598,16 @@ test('Automatic entries opens with existing schedules and missing dates', async 
   await page.locator('[data-manage="automatic"]').click();
   await expect(page.locator('#automaticForm')).toHaveCount(0);
   await expect(page.getByText('Sample monthly item · $19.00', { exact: true })).toBeVisible();
+  await expect(page.locator('.automatic-entry-card')).toHaveCount(2);
+  expect(await page.locator('#addAutomaticEntry').evaluate(button => button.closest('.card'))).toBeNull();
+  for (const card of await page.locator('.automatic-entry-card').all()) {
+    await expect(card.locator('h3')).toHaveCount(1);
+    await expect(card.locator('footer button')).toHaveCount(3);
+  }
+  const header = await page.locator('.automatic-heading').boundingBox();
+  const firstCard = await page.locator('.automatic-entry-card').first().boundingBox();
+  expect(firstCard.y).toBeGreaterThanOrEqual(header.y + header.height);
+  await page.screenshot({ path: test.info().outputPath('monthly-entry-cards.png'), fullPage: true });
   await expect(page.getByText(/choose a valid first due date/)).toBeVisible();
   await page.locator('[data-auto-edit="0"]').click();
   await expect(page.locator('#automaticDescriptionTrigger')).toContainText('Sample monthly item');
