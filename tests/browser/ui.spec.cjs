@@ -477,7 +477,16 @@ test('saved amounts fill new entries, offer multiple choices and preserve manual
   await page.locator('#newButton').click();
   await page.locator('#entryDescription').fill('Sample meal');
   await expect(page.locator('#entryAmount')).toHaveValue('');
-  await page.locator('#entrySavedAmount').selectOption('25');
+  await page.locator('#entryAmount').click();
+  await expect(page.locator('#amountSuggestions')).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('[data-suggested-amount="12"]')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('dialog:modal')).toHaveCount(1);
+  await expect(page.locator('#amountSuggestions')).toBeHidden();
+  await page.locator('#entryAmount').click();
+  await page.locator('[data-suggested-amount="25"]').click();
+  await expect(page.locator('#amountSuggestions')).toBeHidden();
   await expect(page.locator('#entryAmount')).toHaveValue('25');
   await page.locator('#entryAmount').fill('30');
   await page.locator('#entryDescription').fill('Sample fund');

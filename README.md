@@ -32,7 +32,7 @@ No programming, code copying, or software installation is needed for first-time 
 
 Add, edit, and delete transactions from the app. Review shows matching duplicates in groups and explains missing or invalid details separately. The Amount calculator can add up costs and fill the calculated amount. Select several entries and use **Edit selected** to update chosen fields together, with a preview before saving. Payment tracking is optional for expenses and investments; income has no payment fields. Kashlo asks only for account, card, or app names, never card numbers or CVVs.
 
-In **Manage → Saved amounts**, choose a description and save its common amounts. One saved amount fills automatically for new transactions. Multiple amounts appear in a dropdown beside Amount, and you can still enter any positive amount. Select the description again to edit its amounts, or save an empty list to remove them.
+In **Manage → Saved amounts**, choose a description and save its common amounts. One saved amount fills automatically for new transactions. Multiple amounts appear as suggestions when you focus Amount, and you can still enter any positive amount. Select the description again to edit its amounts, or save an empty list to remove them.
 
 New transactions save in the background, so you can add the next one immediately. The **Transaction saves** panel shows progress and keeps unconfirmed entries for review. Keep the app tab open until saves finish; queued details are kept only in that tab.
 
