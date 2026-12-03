@@ -566,3 +566,23 @@ test('monthly schedules have an editable form and automatic Review entries offer
   const review = await page.evaluate(() => __calls.find(call => call.method === 'setReview'));
   expect(review.args).toMatchObject({ decision: 'Okay', acceptAutomatic: true });
 });
+
+test('Automatic entries opens with existing schedules and missing dates', async ({ page }) => {
+  await page.evaluate(() => {
+    state.data.automaticEntries = [
+      { id: 'sample-schedule-valid', type: 'expense', description: 'Sample monthly item', amount: 19,
+        category: 'Food', firstDate: String(state.data.config.year) + '-01-23', active: true },
+      { id: 'sample-schedule-invalid', type: 'expense', description: 'Sample schedule needing a date', amount: 25,
+        category: 'Food', firstDate: '', active: true },
+    ];
+    state.data.automaticErrors = ['Sample schedule needing a date: choose a valid first due date.'];
+  });
+  await navigate(page, 'payments');
+  await page.locator('[data-manage="automatic"]').click();
+  await expect(page.locator('#automaticForm')).toBeVisible();
+  await expect(page.getByText('Sample monthly item · $19.00', { exact: true })).toBeVisible();
+  await expect(page.getByText(/choose a valid first due date/)).toBeVisible();
+  await page.locator('[data-auto-edit="0"]').click();
+  await expect(page.locator('#automaticDescriptionTrigger')).toContainText('Sample monthly item');
+  await expect(page.locator('#automaticFirstDate')).toHaveValue(date(23));
+});

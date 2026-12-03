@@ -7417,3 +7417,26 @@ test("automatic schedules validate before storage and record income and investme
     assert.ok(entry.issues.includes("Automatic entry awaiting review"));
   }
 });
+
+
+test("automatic schedules normalize native sheet dates and serials and tolerate malformed dates", () => {
+  const f = fixture(), api = f.context;
+  api.getData();
+  api.automaticToday_ = () => "2026-01-23";
+  const description = api.getData().mappings.expense[0].description;
+  api.saveAutomaticEntry({ action: "save", type: "expense", description, amount: 19,
+    category: "Food", firstDate: "2026-01-23", requestId: crypto.randomUUID() });
+  const sheet = f.sheets[f.config.automaticEntriesSheet];
+  for (const value of [new Date("2026-01-22T18:30:00Z"), 46045, "2026-01-23"]) {
+    sheet.getRange(2, 6).setValue(value);
+    const entry = api.automaticEntries_(f.book)[0];
+    assert.match(entry.firstDate, /^2026-01-23$/);
+    assert.doesNotThrow(() => api.getData());
+  }
+  sheet.getRange(2, 6).setValue("2026-99-99");
+  assert.equal(api.automaticEntries_(f.book)[0].firstDate, "");
+  sheet.getRange(2, 6).setValue("invalid sample date");
+  const snapshot = api.getData();
+  assert.equal(snapshot.automaticEntries[0].firstDate, "");
+  assert.match(snapshot.automaticErrors[0], /first due date/);
+});

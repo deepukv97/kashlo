@@ -2847,13 +2847,18 @@ function storeDescriptionDefaults_(book, type, description, defaults) {
 
 // Monthly schedules and permanent occurrence receipts belong to this workbook.
 // Receipts survive transaction deletion and ordinary retry-receipt cleanup.
+function automaticDate_(value, zone) {
+  const date = typeof value === "string" ? value.trim() : dateString_(value, zone);
+  try { dateSerial_(date); return date; }
+  catch (error) { return ""; }
+}
 function automaticEntries_(book) {
   const sheet = book.getSheetByName(workspaceConfig_().automaticEntriesSheet);
   if (!sheet || sheet.getLastRow() < 2) return [];
   return sheet.getRange(2, 1, sheet.getLastRow() - 1, 12).getValues().flatMap((row, index) => {
     if (!row[0]) return [];
     return [{ id: String(row[0]), type: String(row[1]), description: String(row[2]), amount: Number(row[3]),
-      category: String(row[4]), firstDate: String(row[5]), paymentMethod: String(row[6] || ""),
+      category: String(row[4]), firstDate: automaticDate_(row[5], book.getSpreadsheetTimeZone()), paymentMethod: String(row[6] || ""),
       paymentDetail: String(row[7] || ""), trip: String(row[8] || ""), notes: String(row[9] || ""),
       active: row[10] === "Yes", deleted: row[11] === "Yes", storageRow: index + 2 }];
   });
@@ -2925,6 +2930,11 @@ function processAutomaticEntries_(book) {
   const errors = [];
   let remaining = 24;
   for (const schedule of schedules) {
+    try { dateSerial_(schedule.firstDate); }
+    catch (error) {
+      errors.push(schedule.description + ": choose a valid first due date in Manage → Automatic entries.");
+      continue;
+    }
     for (const date of automaticDueDates_(schedule.firstDate, today, workspaceConfig_().year)) {
       const key = schedule.id + ":" + date.slice(0, 7);
       if (runs.has(key)) {
