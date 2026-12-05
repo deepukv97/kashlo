@@ -234,3 +234,14 @@ Repeat the setup with a **fresh copy of the empty shared template**, a new priva
 Keep your own workbook private. To invite someone else to use Kashlo, share the [GitHub repository](https://github.com/deepukv97/kashlo) and the empty template—not your financial workbook or private app.
 
 For developers and custom workbook layouts, see [DEVELOPMENT.md](DEVELOPMENT.md). Google’s references: [web app deployment](https://developers.google.com/apps-script/guides/web), [copied bound scripts](https://developers.google.com/apps-script/guides/bound), and [updating deployments](https://developers.google.com/apps-script/concepts/deployments).
+
+
+## Monthly automatic entries
+
+Open **Manage → Automatic entries**, click **Add monthly entry**, and choose a journal and description. Enter the amount, category, and first due date. Payment details, expense group, and notes are optional. Choose **Save monthly entry**.
+
+The first due date sets the day for each month. A schedule starting on the 31st uses the last day of shorter months. Choosing a past date also adds missed months from that date through today, within your workbook year. Kashlo checks schedules when opened or refreshed. It records transactions in your workbook and asks you to review them.
+
+Open **Review → Automatic entries** to accept with **Okay**, edit with **Correct transaction**, or delete a recorded transaction after confirmation. Deleting an entry keeps it from being added again for the same scheduled month. Pause or remove a schedule in Manage to stop future entries. Removing a schedule keeps entries already recorded. Edits affect future unrecorded occurrences.
+
+If an automatic write is interrupted, Kashlo keeps its occurrence receipt and displays a warning in Review and Manage. Check the journal before entering that occurrence manually. Refresh again if the app says more entries remain due.

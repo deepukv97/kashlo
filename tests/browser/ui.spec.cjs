@@ -46,6 +46,9 @@ async function openApp(page) {
             ? failure({ message: 'Sample connection unavailable' })
             : success(window.__receipts[args.requestId] || { status: window.__receiptState }));
           const confirmed = result => {
+            if (method === 'saveAutomaticEntry' && args.action === 'save') {
+              window.__snapshot.automaticEntries = [{ ...args, id: args.id || 'sample-created-schedule', active: true }];
+            }
             if (method === 'addTransaction') {
               window.__snapshot.transactions.push({ ...args, row: window.__snapshot.transactions.length + 2,
                 amount: Number(args.amount), fingerprint: 'sample-new-' + args.requestId,
@@ -465,4 +468,148 @@ test('double submission is ignored and workspace settings wait for pending entri
   await expect(page.locator('#profileError')).toContainText('Finish or review pending transaction saves');
   expect(await page.evaluate(() => __calls.some(c => c.method === 'saveWorkspaceSettings'))).toBe(false);
   await page.evaluate(() => __pendingSave.success({ ok: true }));
+});
+
+test('saved amounts fill new entries, offer multiple choices and preserve manual and edited amounts', async ({ page }) => {
+  await page.evaluate(() => {
+    state.data.savedAmounts = [
+      { type: 'expense', description: 'Sample meal', amounts: [12, 25] },
+      { type: 'investment', description: 'Sample fund', amounts: [100] },
+    ];
+  });
+  await page.locator('#newButton').click();
+  await page.locator('#entryDescription').fill('Sample meal');
+  await expect(page.locator('#entryAmount')).toHaveValue('');
+  await page.locator('#entryAmount').click();
+  await expect(page.locator('#amountSuggestions')).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('[data-suggested-amount="12"]')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('dialog:modal')).toHaveCount(1);
+  await expect(page.locator('#amountSuggestions')).toBeHidden();
+  await page.locator('#entryAmount').click();
+  await page.locator('[data-suggested-amount="25"]').click();
+  await expect(page.locator('#amountSuggestions')).toBeHidden();
+  await expect(page.locator('#entryAmount')).toHaveValue('25');
+  await page.locator('#entryAmount').fill('30');
+  await page.locator('#entryDescription').fill('Sample fund');
+  await expect(page.locator('#entryType')).toHaveValue('investment');
+  await expect(page.locator('#entryAmount')).toHaveValue('30');
+  await page.locator('#entryAmount').fill('');
+  await page.locator('#entryDescription').fill('Sample fund');
+  await expect(page.locator('#entryAmount')).toHaveValue('100');
+  await page.locator('#entryDescription').fill('Something else');
+  await expect(page.locator('#entryAmount')).toHaveValue('');
+  await page.locator('#cancelEntry').click();
+  await navigate(page, 'payments');
+  await expect(page.locator('[data-manage="amounts"]')).toHaveCount(0);
+  await page.locator('#lookupSearch').fill('meal');
+  await expect(page.locator('#lookupSearch')).toBeFocused();
+  await page.getByRole('button', { name: 'Edit Sample meal', exact: true }).click();
+  await expect(page.locator('#manageDefaultAmounts')).toHaveValue('12, 25');
+  await page.locator('#manageDefaultMethod').selectOption('Card');
+  await page.locator('#manageDefaultDetail').selectOption('Sample card');
+  await page.locator('#saveManageChoice').click();
+  const call = await page.evaluate(() => __calls.find(call => call.method === 'manageChoice'));
+  expect(call.args.defaults).toEqual({ amounts: [12, 25], paymentMethod: 'Card', paymentDetail: 'Sample card' });
+});
+
+test('description defaults fill payments but preserve manually chosen payments', async ({ page }) => {
+  await page.evaluate(() => {
+    state.data.savedAmounts = [{ type: 'expense', description: 'Sample meal', amounts: [12],
+      paymentMethod: 'Card', paymentDetail: 'Sample card' }];
+  });
+  await page.locator('#newButton').click();
+  await page.locator('#entryDescription').fill('Sample meal');
+  await expect(page.locator('#entryAmount')).toHaveValue('12');
+  await expect(page.locator('#entryPaymentMethod')).toHaveValue('Card');
+  await expect(page.locator('#entryPaymentDetail')).toHaveValue('Sample card');
+  await page.locator('#entryPaymentMethod').selectOption('Cash');
+  await page.locator('#entryDescription').fill('Other sample');
+  await page.locator('#entryDescription').fill('Sample meal');
+  await expect(page.locator('#entryPaymentMethod')).toHaveValue('Cash');
+});
+
+test('monthly schedules have an editable form and automatic Review entries offer appropriate actions', async ({ page }) => {
+  await navigate(page, 'payments');
+  await page.locator('[data-manage="automatic"]').click();
+  await expect(page.locator('#automaticForm')).toHaveCount(0);
+  await page.locator('#addAutomaticEntry').click();
+  await expect(page.locator('dialog:modal')).toHaveCount(1);
+  await page.locator('#automaticCancel').click();
+  await expect(page.locator('#addAutomaticEntry')).toBeFocused();
+  await page.locator('#addAutomaticEntry').click();
+  await page.locator('#automaticNotes').fill('Draft remains');
+  await page.locator('#automaticDescriptionTrigger').click();
+  await page.locator('#choiceSearch').fill('unmatched sample');
+  await expect(page.locator('#choiceEmpty')).toBeVisible();
+  await page.locator('#choiceSearch').fill('meal');
+  await page.getByRole('radio', { name: 'Sample meal', exact: true }).check();
+  await page.locator('#choiceApply').click();
+  await expect(page.locator('dialog:modal')).toHaveCount(1);
+  await expect(page.locator('#automaticDescriptionTrigger')).toContainText('Sample meal');
+  await expect(page.locator('#automaticDescriptionTrigger')).toBeFocused();
+  await expect(page.locator('#automaticNotes')).toHaveValue('Draft remains');
+  await page.locator('#automaticCategoryTrigger').click();
+  await page.locator('#choiceSearch').fill('Home');
+  await page.getByRole('radio', { name: 'Home', exact: true }).check();
+  await page.locator('#choiceCancel').click();
+  await expect(page.locator('#automaticCategoryTrigger')).toContainText('Food');
+  await page.locator('#automaticAmount').fill('19');
+  await page.locator('#automaticFirstDate').fill(date(23));
+  await page.locator('#automaticNotes').fill('Sample recurring notes');
+  await page.locator('#automaticMethod').selectOption('Card');
+  await page.locator('#automaticDetail').selectOption('Sample card');
+  await page.evaluate(() => { __saveMode = 'pending'; });
+  await page.locator('#automaticSave').click();
+  await expect(page.locator('#dialogBusy')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('dialog:modal')).toHaveCount(1);
+  await page.evaluate(() => { __saveMode = 'success'; __pendingSave.success({ ok: true }); });
+  await expect(page.locator('dialog:modal')).toHaveCount(0);
+  await expect(page.getByText('Sample meal · $19.00', { exact: true })).toBeVisible();
+  const call = await page.evaluate(() => __calls.find(call => call.method === 'saveAutomaticEntry'));
+  expect(call.args).toMatchObject({ action: 'save', type: 'expense', description: 'Sample meal',
+    amount: '19', firstDate: date(23), paymentMethod: 'Card', paymentDetail: 'Sample card', notes: 'Sample recurring notes' });
+  await page.evaluate(() => {
+    state.data.transactions[0].issues = ['Automatic entry awaiting review'];
+    state.data.transactions[0].reviewNote = 'Automatic entry: Sample monthly entry';
+  });
+  await navigate(page, 'review');
+  await expect(page.getByRole('region', { name: 'Automatic entries to review' })).toBeVisible();
+  await expect(page.locator('[data-auto-okay]')).toBeVisible();
+  await expect(page.locator('#deleteAllDuplicates')).toHaveCount(0);
+  await page.locator('[data-auto-okay]').click();
+  const review = await page.evaluate(() => __calls.find(call => call.method === 'setReview'));
+  expect(review.args).toMatchObject({ decision: 'Okay', acceptAutomatic: true });
+});
+
+test('Automatic entries opens with existing schedules and missing dates', async ({ page }) => {
+  await page.evaluate(() => {
+    state.data.automaticEntries = [
+      { id: 'sample-schedule-valid', type: 'expense', description: 'Sample monthly item', amount: 19,
+        category: 'Food', firstDate: String(state.data.config.year) + '-01-23', active: true },
+      { id: 'sample-schedule-invalid', type: 'expense', description: 'Sample schedule needing a date', amount: 25,
+        category: 'Food', firstDate: '', active: true },
+    ];
+    state.data.automaticErrors = ['Sample schedule needing a date: choose a valid first due date.'];
+  });
+  await navigate(page, 'payments');
+  await page.locator('[data-manage="automatic"]').click();
+  await expect(page.locator('#automaticForm')).toHaveCount(0);
+  await expect(page.getByText('Sample monthly item · $19.00', { exact: true })).toBeVisible();
+  await expect(page.locator('.automatic-entry-card')).toHaveCount(2);
+  expect(await page.locator('#addAutomaticEntry').evaluate(button => button.closest('.card'))).toBeNull();
+  for (const card of await page.locator('.automatic-entry-card').all()) {
+    await expect(card.locator('h3')).toHaveCount(1);
+    await expect(card.locator('footer button')).toHaveCount(3);
+  }
+  const header = await page.locator('.automatic-heading').boundingBox();
+  const firstCard = await page.locator('.automatic-entry-card').first().boundingBox();
+  expect(firstCard.y).toBeGreaterThanOrEqual(header.y + header.height);
+  await page.screenshot({ path: test.info().outputPath('monthly-entry-cards.png'), fullPage: true });
+  await expect(page.getByText(/choose a valid first due date/)).toBeVisible();
+  await page.locator('[data-auto-edit="0"]').click();
+  await expect(page.locator('#automaticDescriptionTrigger')).toContainText('Sample monthly item');
+  await expect(page.locator('#automaticFirstDate')).toHaveValue(date(23));
 });

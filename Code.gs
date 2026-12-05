@@ -982,7 +982,8 @@ function getData() {
   lock.waitLock(FINANCE.limits.writeLockTimeoutMs);
   try {
     workspaceConfigCache_ = null;
-    return dataSnapshot_();
+    const automaticErrors = workspaceConfig_().spreadsheetId ? processAutomaticEntries_(book_()) : [];
+    return { ...dataSnapshot_(), automaticErrors };
   } finally {
     lock.releaseLock();
   }
@@ -1021,6 +1022,8 @@ function dataSnapshot_() {
         issues = [];
       if (r[columns.duplicateIssue - 1] && decision !== "Okay")
         issues.push(String(r[columns.duplicateIssue - 1]));
+      if (String(r[columns.reviewNote - 1] || "").startsWith("Automatic entry:") && decision !== "Okay")
+        issues.push("Automatic entry awaiting review");
       const missing = missingLabelIssues_(r);
       missing.forEach(issue => { if (!issues.includes(issue)) issues.push(issue); });
       columns.otherIssues.forEach((column) => {
@@ -1121,6 +1124,8 @@ function dataSnapshot_() {
       investment: lookupCategories_(investmentMapping, "investment", lookupRows.get(investmentMapping)),
     },
     mappings,
+    savedAmounts: savedAmounts_(book),
+    automaticEntries: automaticEntries_(book).filter(entry => !entry.deleted),
     paymentOptions: paymentOptions_(book, paymentMethods, paymentRecords),
     trips: options_(
       mapping,
@@ -1494,7 +1499,7 @@ function setReview(input) {
         "This entry changed in the sheet. Refresh before reviewing it.",
       );
     const group =
-      decision === "Okay"
+      decision === "Okay" && input.acceptAutomatic !== true
         ? duplicateGroup_(values, input.type, zone, dates)
         : "";
     let members = [{ row, values }];
@@ -2394,7 +2399,7 @@ function addLookupOption(input) {
         workspaceConfig_().limits.descriptionLength +
         " characters.",
     );
-  return withWorkspaceWrite_(input, () => {
+  return withWorkspaceWrite_(input, defaults => {
     const book = book_(),
       sheet = requiredSheet_(book, workspaceConfig_().lookupSheets[input.type]),
       c = workspaceConfig_().layout.lookup;
@@ -2494,6 +2499,7 @@ function addLookupOption(input) {
           { column: c.description, ascending: true },
         ]);
     }
+    if (defaults) storeDescriptionDefaults_(book, input.type, name, defaults);
     return { ok: true, created: true, name };
   }, () => {
     if (input.kind === "description") {
@@ -2501,6 +2507,7 @@ function addLookupOption(input) {
       const exists = mappingRows_(requiredSheet_(book, workspaceConfig_().lookupSheets[input.type]))
         .some(row => normalized_(row[c.description - 1]) === normalized_(name));
       if (!exists) assertDescriptionJournal_(book, input.type, name);
+      if (input.defaults !== undefined) return descriptionDefaults_(book, input.type, input.defaults);
     }
   });
 }
@@ -2657,7 +2664,9 @@ function managedChoicePlan_(input) {
     });
     lookupReferences = { journal, target, rows };
   }
-  return { ...plan, sheet, c, categories, mappings, category, lookupReferences };
+  const defaults = input.kind === "description" && input.action === "edit" && input.defaults !== undefined
+    ? descriptionDefaults_(book, input.type, input.defaults) : null;
+  return { ...plan, sheet, c, categories, mappings, category, lookupReferences, defaults };
 }
 // Removing a master choice clears its matching references; financial rows and amounts stay.
 // Category and group renames update recorded references; description/payment edits retain history.
@@ -2685,6 +2694,19 @@ function manageChoice(input) {
       ensurePaymentStorage_(book);
       const records = paymentRecords_(book);
       const sheet = book.getSheetByName(workspaceConfig_().paymentMethodsSheet);
+      const defaults = savedAmounts_(book);
+      if (defaults.some(record => record.paymentMethod === plan.method &&
+          (input.kind === "paymentType" || normalized_(record.paymentDetail) === normalized_(name)))) {
+        writeSavedAmounts_(book, defaults.map(record => {
+          if (record.paymentMethod !== plan.method ||
+              (input.kind === "paymentName" && normalized_(record.paymentDetail) !== normalized_(name))) return record;
+          return { ...record,
+            paymentMethod: input.kind === "paymentType"
+              ? (input.action === "edit" ? newName : "") : record.paymentMethod,
+            paymentDetail: input.kind === "paymentName" && input.action === "edit" ? newName :
+              (input.kind === "paymentType" && input.action === "edit" ? record.paymentDetail : "") };
+        }));
+      }
       const affected = records.filter(r => r.method === plan.method &&
         (input.kind === "paymentType" || normalized_(r.name) === normalized_(name)));
       if (input.action === "remove") {
@@ -2705,6 +2727,13 @@ function manageChoice(input) {
         .map(row => normalized_(row[c.description - 1])));
       preserveRecordedCategories_(book, input.type, affectedDescriptions);
       if (input.type === "investment") initializeInvestmentCategories_(sheet, book);
+      // Keep both names valid while the journal and saved descriptions are
+      // updated. Flush the dropdown source before writing validated cells.
+      const renamingCategory = input.kind === "category" && input.action === "edit";
+      if (renamingCategory && newName !== name) {
+        replaceChoiceColumn_(sheet, c.categoryOptions, [...categories, newName]);
+        SpreadsheetApp.flush();
+      }
       if (plan.lookupReferences) {
         const { journal, target, rows } = plan.lookupReferences;
         for (const { start, count } of consecutiveRows_(rows)) {
@@ -2715,10 +2744,6 @@ function manageChoice(input) {
           } else range.clearContent();
         }
       }
-      if (input.kind === "category") {
-        replaceChoiceColumn_(sheet, c.categoryOptions, categories.flatMap(value => value === name
-          ? (input.action === "remove" ? [] : [newName]) : [value]).sort());
-      }
       const next = mappings.flatMap(row => {
         const description = row[c.description - 1].trim(), oldCategory = row[c.category - 1].trim();
         if (input.kind === "description" && normalized_(description) === normalized_(name))
@@ -2726,9 +2751,224 @@ function manageChoice(input) {
         return [{ description, category: input.kind === "category" && normalized_(oldCategory) === normalized_(name)
           ? (input.action === "edit" ? newName : category) : oldCategory }];
       }).sort((a, b) => a.category.localeCompare(b.category) || a.description.localeCompare(b.description));
+      if (input.kind === "description") {
+        const presets = savedAmounts_(book);
+        if (presets.some(record => record.type === input.type && normalized_(record.description) === normalized_(name)))
+          writeSavedAmounts_(book, presets.flatMap(record =>
+            record.type === input.type && normalized_(record.description) === normalized_(name)
+              ? (input.action === "remove" ? [] : [{ ...record, description: newName }]) : [record]));
+      }
+      if (plan.defaults) storeDescriptionDefaults_(book, input.type, newName, plan.defaults);
       replaceChoiceColumn_(sheet, c.description, next.map(row => row.description));
       replaceChoiceColumn_(sheet, c.category, next.map(row => row.category));
+      if (input.kind === "category") {
+        replaceChoiceColumn_(sheet, c.categoryOptions, categories.flatMap(value => value === name
+          ? (input.action === "remove" ? [] : [newName]) : [value]).sort());
+      }
     }
     return { ok: true };
   }, () => managedChoicePlan_(input));
+}
+
+
+// One row per description, with an explicit journal and JSON numeric amounts.
+// Reading an older workbook never creates a sheet.
+function savedAmounts_(book) {
+  const sheet = book.getSheetByName(workspaceConfig_().savedAmountsSheet);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  return sheet.getRange(2, 1, sheet.getLastRow() - 1, Math.min(5, sheet.getMaxColumns())).getValues().flatMap(row => {
+    try {
+      const amounts = JSON.parse(row[2]);
+      if (!Array.isArray(amounts)) return [];
+      return [{ type: String(row[0]), description: String(row[1]), paymentMethod: String(row[3] || ""), paymentDetail: String(row[4] || ""), amounts:
+        amounts.filter(value => typeof value === "number" && isFinite(value) && value > 0 &&
+          value <= workspaceConfig_().limits.maximumAmount) }];
+    } catch (error) { return []; }
+  });
+}
+function writeSavedAmounts_(book, records) {
+  let sheet = book.getSheetByName(workspaceConfig_().savedAmountsSheet);
+  if (!sheet) sheet = book.insertSheet(workspaceConfig_().savedAmountsSheet);
+  const height = Math.max(sheet.getLastRow(), records.length + 1);
+  if (height > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), height - sheet.getMaxRows());
+  if (sheet.getMaxColumns() < 5) sheet.insertColumnsAfter(sheet.getMaxColumns(), 5 - sheet.getMaxColumns());
+  const rows = [["Journal", "Description", "Amounts", "Payment method", "Account / app"], ...records.map(record =>
+    [record.type, record.description, JSON.stringify(record.amounts), record.paymentMethod || "", record.paymentDetail || ""])];
+  sheet.getRange(1, 1, height, 5).setRichTextValues(Array.from({ length: height }, (_, i) =>
+    (rows[i] || ["", "", "", "", ""]).map(value => SpreadsheetApp.newRichTextValue().setText(value).build())));
+}
+function saveDescriptionAmounts(input) {
+  return withWorkspaceWrite_(input, plan => {
+    writeSavedAmounts_(plan.book, plan.records);
+    return { ok: true };
+  }, () => {
+    const book = book_(), type = input.type, description = String(input.description || "").trim();
+    if (!Object.prototype.hasOwnProperty.call(workspaceConfig_().lookupSheets, type))
+      throw new Error("Choose a journal.");
+    const c = workspaceConfig_().layout.lookup;
+    if (!mappingRows_(requiredSheet_(book, workspaceConfig_().lookupSheets[type]))
+        .some(row => normalized_(row[c.description - 1]) === normalized_(description)))
+      throw new Error("Choose an existing description.");
+    if (!Array.isArray(input.amounts) || input.amounts.length > 20 ||
+        input.amounts.some(value => typeof value !== "number" || !isFinite(value) ||
+          value <= 0 || value > workspaceConfig_().limits.maximumAmount ||
+          Math.abs(value * 100 - Math.round(value * 100)) > 0.000001))
+      throw new Error("Enter up to 20 amounts greater than zero, with at most two decimal places.");
+    const records = savedAmounts_(book).filter(record =>
+      record.type !== type || normalized_(record.description) !== normalized_(description));
+    const existing = savedAmounts_(book).find(record => record.type === type &&
+      normalized_(record.description) === normalized_(description));
+    if (input.amounts.length || existing?.paymentMethod)
+      records.push({ ...existing, type, description, amounts: [...new Set(input.amounts)] });
+    return { book, records };
+  });
+}
+
+
+function descriptionDefaults_(book, type, input) {
+  if (!input || !Array.isArray(input.amounts) || input.amounts.length > 20 ||
+      input.amounts.some(value => typeof value !== "number" || !isFinite(value) ||
+        value <= 0 || value > workspaceConfig_().limits.maximumAmount ||
+        Math.abs(value * 100 - Math.round(value * 100)) > 0.000001))
+    throw new Error("Enter up to 20 positive amounts with at most two decimal places.");
+  return { amounts: [...new Set(input.amounts)], ...paymentValues_(book, {
+    type, paymentMethod: input.paymentMethod || "", paymentDetail: input.paymentDetail || ""
+  }) };
+}
+function storeDescriptionDefaults_(book, type, description, defaults) {
+  const records = savedAmounts_(book).filter(record =>
+    record.type !== type || normalized_(record.description) !== normalized_(description));
+  if (defaults.amounts.length || defaults.paymentMethod)
+    records.push({ type, description, ...defaults });
+  if (records.length || book.getSheetByName(workspaceConfig_().savedAmountsSheet))
+    writeSavedAmounts_(book, records);
+}
+
+
+// Monthly schedules and permanent occurrence receipts belong to this workbook.
+// Receipts survive transaction deletion and ordinary retry-receipt cleanup.
+function automaticDate_(value, zone) {
+  const date = typeof value === "string" ? value.trim() : dateString_(value, zone);
+  try { dateSerial_(date); return date; }
+  catch (error) { return ""; }
+}
+function automaticEntries_(book) {
+  const sheet = book.getSheetByName(workspaceConfig_().automaticEntriesSheet);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  return sheet.getRange(2, 1, sheet.getLastRow() - 1, 12).getValues().flatMap((row, index) => {
+    if (!row[0]) return [];
+    return [{ id: String(row[0]), type: String(row[1]), description: String(row[2]), amount: Number(row[3]),
+      category: String(row[4]), firstDate: automaticDate_(row[5], book.getSpreadsheetTimeZone()), paymentMethod: String(row[6] || ""),
+      paymentDetail: String(row[7] || ""), trip: String(row[8] || ""), notes: String(row[9] || ""),
+      active: row[10] === "Yes", deleted: row[11] === "Yes", storageRow: index + 2 }];
+  });
+}
+function automaticStorage_(book, name, headers) {
+  let sheet = book.getSheetByName(name);
+  if (!sheet) {
+    sheet = book.insertSheet(name);
+    headers.forEach((header, index) => literal_(sheet.getRange(1, index + 1), header));
+  }
+  return sheet;
+}
+function saveAutomaticEntry(input) {
+  return withWorkspaceWrite_(input, plan => {
+    const sheet = automaticStorage_(plan.book, workspaceConfig_().automaticEntriesSheet, ["Schedule ID", "Journal", "Description", "Amount", "Category", "First due date", "Payment method", "Account / app", "Expense group", "Notes", "Active", "Removed"]);
+    const row = plan.existing?.storageRow || sheet.getLastRow() + 1;
+    if (row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), row - sheet.getMaxRows());
+    // A partial schedule edit must never leave a mixed configuration active.
+    literal_(sheet.getRange(row, 11), "No");
+    SpreadsheetApp.flush();
+    const record = plan.record;
+    const values = [record.id, record.type, record.description, record.amount, record.category, record.firstDate,
+      record.paymentMethod || "", record.paymentDetail || "", record.trip || "", record.notes || "",
+      record.active ? "Yes" : "No", record.deleted ? "Yes" : "No"];
+    values.forEach((value, index) => {
+      if (index === 3) sheet.getRange(row, index + 1).setValue(value);
+      else literal_(sheet.getRange(row, index + 1), value);
+    });
+    return { ok: true };
+  }, () => {
+    const book = book_(), existing = input.id && automaticEntries_(book).find(record => record.id === input.id && !record.deleted);
+    if (input.id && !existing) throw new Error("This schedule changed. Refresh before saving.");
+    if (["pause", "resume", "remove"].includes(input.action)) {
+      if (!existing) throw new Error("Choose a schedule.");
+      return { book, existing, record: { ...existing, active: input.action === "resume", deleted: input.action === "remove" } };
+    }
+    if (input.action !== "save") throw new Error("Choose a schedule action.");
+    if (!Object.prototype.hasOwnProperty.call(workspaceConfig_().sheets, input.type))
+      throw new Error("Choose a journal.");
+    const values = transactionValues_(book, { ...input, date: input.firstDate });
+    if (!values.match) throw new Error("Choose an existing description.");
+    const record = { id: existing?.id || input.requestId, active: existing ? existing.active : true,
+      type: input.type, description: values.description, amount: values.amount,
+      category: values.category, trip: values.trip || "", notes: values.notes,
+      paymentMethod: values.paymentMethod, paymentDetail: values.paymentDetail,
+      firstDate: input.firstDate };
+    return { book, existing, record };
+  });
+}
+function automaticDueDates_(firstDate, today, year) {
+  const day = Number(firstDate.slice(8, 10)), dates = [];
+  for (let month = Number(firstDate.slice(5, 7)); month <= 12; month++) {
+    const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const date = year + "-" + String(month).padStart(2, "0") + "-" + String(Math.min(day, last)).padStart(2, "0");
+    if (date >= firstDate && date <= today) dates.push(date);
+  }
+  return dates;
+}
+function automaticToday_(book) {
+  return Utilities.formatDate(new Date(), book.getSpreadsheetTimeZone(), "yyyy-MM-dd");
+}
+function processAutomaticEntries_(book) {
+  const schedules = automaticEntries_(book).filter(record => record.active && !record.deleted);
+  if (!schedules.length) return [];
+  const today = automaticToday_(book);
+  const sheet = automaticStorage_(book, workspaceConfig_().automaticRunsSheet, ["Occurrence", "Status", "Scheduled date"]);
+  const runs = new Map(sheet.getLastRow() < 2 ? [] :
+    sheet.getRange(2, 1, sheet.getLastRow() - 1, 3).getValues().map(row => [String(row[0]), String(row[1])]));
+  const errors = [];
+  let remaining = 24;
+  for (const schedule of schedules) {
+    try { dateSerial_(schedule.firstDate); }
+    catch (error) {
+      errors.push(schedule.description + ": choose a valid first due date in Manage → Automatic entries.");
+      continue;
+    }
+    for (const date of automaticDueDates_(schedule.firstDate, today, workspaceConfig_().year)) {
+      const key = schedule.id + ":" + date.slice(0, 7);
+      if (runs.has(key)) {
+        if (runs.get(key) !== "Added") errors.push(schedule.description + " · " + date + ": result uncertain. Check the journal before adding manually.");
+        continue;
+      }
+      if (remaining-- <= 0) {
+        errors.push("More automatic entries are due. Refresh again to continue.");
+        return errors;
+      }
+      let row;
+      try {
+        const values = transactionValues_(book, { ...schedule, date });
+        if (!values.match) throw new Error("This description was removed. Edit or pause the schedule.");
+        row = sheet.getLastRow() + 1;
+        if (row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), row - sheet.getMaxRows());
+        literal_(sheet.getRange(row, 1), key);
+        literal_(sheet.getRange(row, 2), "Started");
+        literal_(sheet.getRange(row, 3), date);
+        SpreadsheetApp.flush();
+        runs.set(key, "Started");
+        const journal = sheet_(book, schedule.type);
+        const result = appendTransaction_(book, journal, values, schedule.type);
+        literal_(journal.getRange(result.row, workspaceConfig_().layout.journal.reviewNote),
+          "Automatic entry: " + schedule.description + " · " + date + ". Please review.");
+        SpreadsheetApp.flush();
+        literal_(sheet.getRange(row, 2), "Added");
+        SpreadsheetApp.flush();
+        runs.set(key, "Added");
+      } catch (error) {
+        errors.push(schedule.description + " · " + date + ": " + error.message +
+          (row ? " Check the journal before adding manually; this occurrence will not retry." : " Edit or pause this schedule in Manage."));
+      }
+    }
+  }
+  return errors;
 }

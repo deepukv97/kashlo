@@ -46,6 +46,11 @@ class Sheet {
     this.validations = new Map();
     this.operations = [];
   }
+  getLastRow() {
+    let last = 0;
+    this.cells.forEach((row, index) => { if (row.some(value => value !== "")) last = index + 1; });
+    return last;
+  }
   getMaxRows() {
     return this.cells.length;
   }
@@ -439,6 +444,7 @@ function fixture(overrides = {}) {
       get(target, key) {
         const value = target[key];
         const writes = [
+          "saveAutomaticEntry",
           "addTransaction",
           "updateTransaction",
           "deleteTransaction",
@@ -5915,6 +5921,13 @@ test("Manage rejects stale choices, conflicts, unsafe names and another workspac
 test("category renaming updates computed native categories and rejects the old choice", () => {
   const f = fixture(), api = f.context, c = f.config.layout.journal;
   api.getData();
+  const lookup = f.sheets[f.resolve(f.config.lookupSheets.expense)];
+  const masterColumn = f.config.layout.lookup.categoryOptions;
+  let allowed = [];
+  f.context.SpreadsheetApp.flush = () => {
+    allowed = lookup.cells.slice(1).map(row => row[masterColumn - 1]);
+  };
+  f.context.SpreadsheetApp.flush();
   const sheet = f.expense, getRange = sheet.getRange.bind(sheet);
   sheet.getRange(2, c.category).setFormula('=VLOOKUP(B2,\'Item & Category\'!A:B,2,FALSE)');
   // Emulate Sheets' evaluated result, while getFormulas still exposes the real formula.
@@ -5922,6 +5935,14 @@ test("category renaming updates computed native categories and rejects the old c
     const range = getRange(...args), values = range.getValues;
     range.getValues = () => values().map(row => row.map(value =>
       typeof value === "string" && value.startsWith("=VLOOKUP") ? "Food" : value));
+    if (args[1] === c.category) {
+      const write = range.setRichTextValues;
+      range.setRichTextValues = values => {
+        for (const [value] of values)
+          if (!allowed.includes(value)) throw new Error("Choose a category from the list.");
+        return write(values);
+      };
+    }
     return range;
   };
   api.manageChoice({ kind: "category", type: "expense", action: "edit", name: "Food", newName: "Meals",
@@ -6438,6 +6459,11 @@ test("category rename preserves native computed category results and blocks inte
   assert.throws(()=>api.manageChoice(input),/Connection lost/);
   assert.throws(()=>api.manageChoice(input),/may already have started/);
   f.expense.getRange=original;
+  const lookup = f.sheets[f.resolve(f.config.lookupSheets.expense)];
+  const column = f.config.layout.lookup.categoryOptions;
+  const staged = lookup.cells.findIndex(row => row[column - 1] === "New category");
+  assert.ok(staged > 0, "An interrupted rename leaves both names available");
+  lookup.getRange(staged + 1, column).clearContent();
   api.manageChoice({...input,requestId:"reconciled_category_rename"});
   for(const row of [2,4])assert.equal(f.expense.cells[row-1][c.category-1],"New category");
   assert.equal(api.getData().mappings.expense[0].category,"New category");
@@ -7267,4 +7293,150 @@ test('bulk Okay leaves a correction-only queue and its saved notes unchanged',()
   assert.equal(api.bulkReview({action:'okay',entries,requestId:'review_corrections_only_okay'}).count,0);
   assert.equal(JSON.stringify(f.expense.cells),before);
   assert.ok(entry.issues.includes('Missing category'));
+});
+
+test("saved amounts validate, deduplicate, rename with descriptions and can be removed", () => {
+  const f = fixture(), api = f.context;
+  const snapshot = api.getData(), description = snapshot.mappings.expense[0].description;
+  const input = { type: "expense", description, amounts: [12, 25.5, 12],
+    workspaceRevision: snapshot.workspaceRevision, requestId: "saved_amounts_sample_001" };
+  api.saveDescriptionAmounts(input);
+  assert.deepEqual(Array.from(api.getData().savedAmounts[0].amounts), [12, 25.5]);
+  api.saveDescriptionAmounts(input);
+  assert.equal(api.getData().savedAmounts.length, 1);
+  for (const amounts of [[0], [-1], [NaN], [1.234], ["12"], Array(21).fill(1)])
+    assert.throws(() => api.saveDescriptionAmounts({ ...input, amounts, requestId: crypto.randomUUID() }), /amounts/);
+  assert.throws(() => api.saveDescriptionAmounts({ ...input, description: "Unknown fictional item",
+    requestId: crypto.randomUUID() }), /existing description/);
+  api.manageChoice({ type: "expense", kind: "description", action: "edit", name: description,
+    previousCategory: snapshot.mappings.expense[0].category, category: snapshot.mappings.expense[0].category,
+    newName: "Renamed sample item", requestId: crypto.randomUUID() });
+  assert.equal(api.getData().savedAmounts[0].description, "Renamed sample item");
+  api.saveDescriptionAmounts({ ...input, description: "Renamed sample item", amounts: [],
+    requestId: crypto.randomUUID() });
+  assert.equal(api.getData().savedAmounts.length, 0);
+});
+
+
+test("description creation and editing store validated optional defaults atomically", () => {
+  const f = fixture(), api = f.context;
+  api.getData();
+  api.managePaymentOption({ action: "add", method: "UPI", name: "Sample pay", requestId: crypto.randomUUID() });
+  const input = { kind: "description", type: "expense", name: "Sample service", category: "Food",
+    defaults: { amounts: [15, 30], paymentMethod: "UPI", paymentDetail: "Sample pay" },
+    requestId: crypto.randomUUID() };
+  api.addLookupOption(input);
+  let preset = api.getData().savedAmounts.find(record => record.description === input.name);
+  assert.equal(preset.paymentDetail, "Sample pay");
+  assert.deepEqual(Array.from(preset.amounts), [15, 30]);
+  api.manageChoice({ kind: "description", action: "edit", type: "expense", name: input.name,
+    newName: "Sample service renamed", previousCategory: "Food", category: "Food",
+    defaults: { amounts: [], paymentMethod: "Cash", paymentDetail: "" }, requestId: crypto.randomUUID() });
+  preset = api.getData().savedAmounts.find(record => record.description === "Sample service renamed");
+  assert.equal(preset.paymentMethod, "Cash");
+  assert.equal(preset.amounts.length, 0);
+  api.manageChoice({ kind: "paymentType", action: "remove", name: "Cash", confirmed: true,
+    requestId: crypto.randomUUID() });
+  assert.equal(api.getData().savedAmounts.find(record => record.description === "Sample service renamed").paymentMethod, "");
+  assert.throws(() => api.addLookupOption({ ...input, name: "Invalid sample",
+    defaults: { amounts: [1], paymentMethod: "Unknown", paymentDetail: "" }, requestId: crypto.randomUUID() }), /payment method/);
+  assert.equal(api.getData().mappings.expense.some(record => record.description === "Invalid sample"), false);
+});
+
+test("monthly automatic entries catch up once, require review, and survive receipt cleanup and deletion", () => {
+  const f = fixture(), api = f.context;
+  api.getData();
+  api.automaticToday_ = () => "2026-03-31";
+  const input = { action: "save", type: "expense", description: "Sample subscription",
+    amount: 19, category: "Food", firstDate: "2026-01-31", notes: "Sample monthly note",
+    paymentMethod: "Cash", requestId: crypto.randomUUID() };
+  api.addLookupOption({ kind: "description", type: "expense", name: input.description, category: input.category, requestId: crypto.randomUUID() });
+  api.saveAutomaticEntry(input);
+  let snapshot = api.getData();
+  let generated = snapshot.transactions.filter(entry => entry.description === input.description);
+  assert.deepEqual(Array.from(generated, entry => entry.date), ["2026-01-31", "2026-02-28", "2026-03-31"]);
+  assert.ok(generated.every(entry => entry.issues.includes("Automatic entry awaiting review")));
+  api.getData();
+  assert.equal(api.getData().transactions.filter(entry => entry.description === input.description).length, 3);
+  const entry = generated[0];
+  api.setReview({ type: entry.type, row: entry.row, fingerprint: entry.fingerprint,
+    decision: "Okay", acceptAutomatic: true, note: entry.reviewNote, requestId: crypto.randomUUID() });
+  assert.equal(api.getData().transactions.find(item => item.description === input.description && item.date === entry.date).issues.length, 0);
+  api.deleteTransaction({ type: entry.type, row: entry.row, fingerprint: entry.fingerprint, confirmed: true,
+    requestId: crypto.randomUUID() });
+  for (const key of Object.keys(f.properties)) if (key.startsWith("request:")) delete f.properties[key];
+  assert.equal(api.getData().transactions.filter(entry => entry.description === input.description).length, 2);
+  api.saveAutomaticEntry({ action: "pause", id: input.requestId, requestId: crypto.randomUUID() });
+  api.automaticToday_ = () => "2026-04-30";
+  assert.equal(api.getData().transactions.filter(entry => entry.description === input.description).length, 2);
+  api.saveAutomaticEntry({ action: "resume", id: input.requestId, requestId: crypto.randomUUID() });
+  assert.equal(api.getData().transactions.filter(entry => entry.description === input.description).length, 3);
+});
+
+test("automatic dates handle leap years and future dates", () => {
+  const api = fixture().context;
+  assert.deepEqual(Array.from(api.automaticDueDates_("2028-01-31", "2028-02-29", 2028)), ["2028-01-31", "2028-02-29"]);
+  assert.equal(api.automaticDueDates_("2026-12-23", "2026-12-03", 2026).length, 0);
+});
+
+test("automatic partial writes remain blocked and expose an uncertain result on refresh", () => {
+  const f = fixture(), api = f.context;
+  api.getData();
+  api.automaticToday_ = () => "2026-01-23";
+  api.addLookupOption({ kind: "description", type: "income", name: "Sample recurring income", category: api.getData().categories.income[0], requestId: crypto.randomUUID() });
+  api.saveAutomaticEntry({ action: "save", type: "income", description: "Sample recurring income",
+    amount: 100, category: api.getData().categories.income[0], firstDate: "2026-01-23", requestId: crypto.randomUUID() });
+  const append = api.appendTransaction_;
+  let appends = 0;
+  api.appendTransaction_ = (...args) => {
+    appends++;
+    const result = append(...args);
+    throw new Error("Sample interrupted response");
+  };
+  assert.equal(api.getData().automaticErrors.length, 1);
+  api.appendTransaction_ = append;
+  const snapshot = api.getData();
+  assert.match(snapshot.automaticErrors[0], /uncertain/);
+  assert.equal(appends, 1);
+  assert.equal(snapshot.transactions.filter(entry => entry.description === "Sample recurring income").length, 1);
+});
+
+test("automatic schedules validate before storage and record income and investments", () => {
+  const f = fixture(), api = f.context;
+  api.getData();
+  api.automaticToday_ = () => "2026-01-23";
+  for (const type of ["income", "investment"]) {
+    const category = api.getData().categories[type][0];
+    const input = { action: "save", type, category, description: "Sample recurring " + type,
+      amount: 100, firstDate: "2026-01-23", requestId: crypto.randomUUID() };
+    assert.throws(() => api.saveAutomaticEntry({ ...input, amount: 0 }), /positive/);
+    api.addLookupOption({ kind: "description", type, name: input.description, category, requestId: crypto.randomUUID() });
+    api.saveAutomaticEntry(input);
+    const entry = api.getData().transactions.find(entry => entry.description === input.description);
+    assert.equal(entry.amount, 100);
+    assert.ok(entry.issues.includes("Automatic entry awaiting review"));
+  }
+});
+
+
+test("automatic schedules normalize native sheet dates and serials and tolerate malformed dates", () => {
+  const f = fixture(), api = f.context;
+  api.getData();
+  api.automaticToday_ = () => "2026-01-23";
+  const description = api.getData().mappings.expense[0].description;
+  api.saveAutomaticEntry({ action: "save", type: "expense", description, amount: 19,
+    category: "Food", firstDate: "2026-01-23", requestId: crypto.randomUUID() });
+  const sheet = f.sheets[f.config.automaticEntriesSheet];
+  for (const value of [new Date("2026-01-22T18:30:00Z"), 46045, "2026-01-23"]) {
+    sheet.getRange(2, 6).setValue(value);
+    const entry = api.automaticEntries_(f.book)[0];
+    assert.match(entry.firstDate, /^2026-01-23$/);
+    assert.doesNotThrow(() => api.getData());
+  }
+  sheet.getRange(2, 6).setValue("2026-99-99");
+  assert.equal(api.automaticEntries_(f.book)[0].firstDate, "");
+  sheet.getRange(2, 6).setValue("invalid sample date");
+  const snapshot = api.getData();
+  assert.equal(snapshot.automaticEntries[0].firstDate, "");
+  assert.match(snapshot.automaticErrors[0], /first due date/);
 });
